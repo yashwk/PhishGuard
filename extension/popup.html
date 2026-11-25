@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <title>PhishGuard</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --surface: #f4f4f5;
+        --border: #e4e4e7;
+        --text: #18181b;
+        --muted: #71717a;
+        --btn-bg: #18181b;
+        --btn-text: #ffffff;
+        --ok: #059669;
+        --warn: #d97706;
+      }
+
+      html[data-theme="dark"] {
+        --bg: #0f0f11;
+        --surface: #141417;
+        --border: #26262b;
+        --text: #ededef;
+        --muted: #a1a1aa;
+        --btn-bg: #ededef;
+        --btn-text: #0f0f11;
+        --ok: #34d399;
+        --warn: #fbbf24;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        width: 316px;
+        margin: 0;
+        padding: 14px;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 12.5px;
+        line-height: 1.45;
+      }
+
+      .head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .model-tag {
+        font-family: ui-monospace, monospace;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      label.field {
+        display: block;
+        margin-top: 10px;
+        margin-bottom: 4px;
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 500;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      input[type="text"],
+      select {
+        width: 100%;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 6px 8px;
+        font: inherit;
+        font-size: 12.5px;
+      }
+
+      .row-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .checks {
+        margin-top: 10px;
+        padding: 8px 0;
+        border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        font-size: 12px;
+      }
+
+      .gmail-box {
+        margin-top: 10px;
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .gmail-meta {
+        display: flex;
+        flex-direction: column;
+        font-size: 11.5px;
+        min-width: 0;
+      }
+
+      .gmail-meta span {
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      button {
+        padding: 6px 10px;
+        border-radius: 4px;
+        border: 1px solid var(--border);
+        cursor: pointer;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+      }
+
+      .actions button {
+        flex: 1;
+      }
+
+      .primary {
+        background: var(--btn-bg);
+        color: var(--btn-text);
+        border-color: var(--btn-bg);
+      }
+
+      .secondary {
+        background: transparent;
+        color: var(--text);
+      }
+
+      #status {
+        margin-top: 8px;
+        font-size: 11.5px;
+        color: var(--ok);
+        min-height: 15px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <span class="title">PhishGuard</span>
+      <span class="model-tag">gemini-decision-1</span>
+    </div>
+
+    <div class="row-2">
+      <div>
+        <label class="field" for="mode">Strategy</label>
+        <select id="mode">
+          <option value="rubric">Rubric (9 checks)</option>
+          <option value="direct">Direct (3 checks)</option>
+        </select>
+      </div>
+      <div>
+        <label class="field" for="theme">Theme</label>
+        <select id="theme">
+          <option value="auto">Auto</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </div>
+    </div>
+
+    <label class="field" for="backend-url">Backend API URL</label>
+    <input id="backend-url" type="text" />
+
+    <label class="field" for="dashboard-url">Web Dashboard URL</label>
+    <input id="dashboard-url" type="text" />
+
+    <div class="checks">
+      <label class="check">
+        <input id="auto-scan" type="checkbox" />
+        <span>Auto-scan opened emails</span>
+      </label>
+      <label class="check">
+        <input id="hover-scan" type="checkbox" />
+        <span>Hover-scan inbox (700ms, &lt;= 60d)</span>
+      </label>
+      <label class="check">
+        <input id="mask-pii" type="checkbox" />
+        <span>Format-preserving PII masking</span>
+      </label>
+    </div>
+
+    <div class="gmail-box">
+      <div class="gmail-meta">
+        <strong>Gmail REST API</strong>
+        <span id="gmail-status-text">Checking...</span>
+      </div>
+      <button id="gmail-auth-btn" class="secondary" type="button" hidden>Connect</button>
+    </div>
+
+    <div class="actions">
+      <button id="save-btn" class="primary" type="button">Save</button>
+      <button id="open-dash-btn" class="secondary" type="button">Dashboard</button>
+    </div>
+    <div id="status"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

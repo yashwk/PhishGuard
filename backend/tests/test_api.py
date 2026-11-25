@@ -1,0 +1,215 @@
+"""API and verdict integration tests using mocked System 1 providers."""
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.services.gmail_oauth import _normalize_gmail_id
+from app.services.rate_limiter import RateLimitExceededError, SlidingWindowRateLimiter
+from app.services.scanner import derive_verdict
+from app.schemas import (
+    MessageEnvelope,
+    ProviderDecisionResult,
+    ProviderName,
+    QuestionMode,
+    SignalResult,
+    ThreatCategory,
+    Verdict,
+)
+
+
+class FakeProvider:
+    def __init__(self, name: ProviderName, supports_multimodal: bool, prob: float, category: ThreatCategory, score: float) -> None:
+        self.name = name
+        self.supports_multimodal = supports_multimodal
+        self._prob = prob
+        self._category = category
+        self._score = score
+
+    def is_configured(self) -> bool:
+        return True
+
+    async def evaluate(
+        self,
+        envelope: MessageEnvelope,
+        mode: QuestionMode = QuestionMode.RUBRIC,
+    ) -> ProviderDecisionResult:
+        signals = []
+        if mode == QuestionMode.RUBRIC:
+            signals = [
+                SignalResult(
+                    key="signal_artificial_urgency",
+                    label="Artificial Urgency / Pressure",
+                    probability=0.92,
+                    triggered=True,
+                ),
+                SignalResult(
+                    key="signal_credential_request",
+                    label="Credential / OTP Harvesting",
+                    probability=0.88,
+                    triggered=True,
+                ),
+            ]
+        return ProviderDecisionResult(
+            provider=self.name,
+            model=f"fake-{self.name.value}",
+            mode=mode,
+            is_malicious_prob=self._prob,
+            threat_category=self._category,
+            category_probabilities={self._category.value: 0.9, "benign": 0.1},
+            risk_score=self._score,
+            confidence=max(self._prob, 1.0 - self._prob),
+            signals=signals,
+            latency_ms=145.0,
+            input_tokens=200,
+            output_tokens=0,
+            estimated_cost_usd=0.00002,
+        )
+
+
+def test_scan_history_feedback_and_multimodal(tmp_path):
+    settings = Settings(
+        gemini_api_key="dummy",
+        phishguard_db_path=str(tmp_path / "test.db"),
+    )
+    app = create_app(settings_override=settings)
+    app.state.scanner.providers = {
+        ProviderName.GEMINI_DECISION: FakeProvider(
+            ProviderName.GEMINI_DECISION, True, 0.94, ThreatCategory.CREDENTIAL_PHISHING, 3.7
+        ),
+    }
+
+    with TestClient(app) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        scan_resp = client.post(
+            "/api/scan",
+            json={
+                "channel": "sms",
+                "body_text": "Dear Jane Doe, verify your bank OTP at http://bit.ly/fake",
+                "thread_key": "thread-abc-123",
+                "provider": "gemini_decision",
+                "mode": "rubric",
+            },
+        )
+        assert scan_resp.status_code == 200
+        data = scan_resp.json()
+        assert data["verdict"] == "Malicious"
+        assert data["threat_category"] == "credential_phishing"
+        assert data["redaction_summary"]["names_masked"] == 1
+        assert len(data["signals"]) == 2
+        scan_id = data["scan_id"]
+
+        lookup = client.post("/api/history/lookup", json={"thread_keys": ["thread-abc-123", "missing"]})
+        assert lookup.status_code == 200
+        verdicts = lookup.json()["verdicts"]
+        assert "thread-abc-123" in verdicts
+        assert verdicts["thread-abc-123"]["verdict"] == "Malicious"
+        assert "missing" not in verdicts
+
+        gmail_unauth = client.post("/api/scan/gmail", json={"thread_id": "thread-abc-123"})
+        assert gmail_unauth.status_code == 401
+
+        direct_resp = client.post(
+            "/api/scan",
+            json={
+                "channel": "email_text",
+                "body_text": "Hey team, attached are the notes from yesterday's standup.",
+                "provider": "gemini_decision",
+                "mode": "direct",
+            },
+        )
+        assert direct_resp.status_code == 200
+        assert direct_resp.json()["mode"] == "direct"
+        assert direct_resp.json()["signals"] == []
+
+        mm_resp = client.post(
+            "/api/scan/multimodal",
+            files={"file": ("qr.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+            data={"context_text": "Scan QR to confirm payroll."},
+        )
+        assert mm_resp.status_code == 200
+        assert mm_resp.json()["provider"] == "gemini_decision"
+
+        hist = client.get("/api/history")
+        assert hist.status_code == 200
+        assert len(hist.json()) == 3
+
+        fb = client.patch(f"/api/history/{scan_id}/feedback", json={"feedback": "correct"})
+        assert fb.status_code == 200
+        assert fb.json()["feedback"] == "correct"
+
+
+def test_derive_verdict_avoids_benign_marketing_false_positives():
+    settings = Settings()
+
+    benign_with_links = ProviderDecisionResult(
+        provider=ProviderName.GEMINI_DECISION,
+        model="gemini-decision-1",
+        mode=QuestionMode.RUBRIC,
+        is_malicious_prob=0.21,
+        threat_category=ThreatCategory.BENIGN,
+        category_probabilities={"benign": 0.79},
+        risk_score=1.85,
+        confidence=0.79,
+        signals=[],
+        latency_ms=180.0,
+    )
+    assert derive_verdict(benign_with_links, settings) == Verdict.SAFE
+
+    spam_newsletter = ProviderDecisionResult(
+        provider=ProviderName.GEMINI_DECISION,
+        model="gemini-decision-1",
+        mode=QuestionMode.RUBRIC,
+        is_malicious_prob=0.14,
+        threat_category=ThreatCategory.SPAM,
+        category_probabilities={"spam": 0.86},
+        risk_score=1.55,
+        confidence=0.86,
+        signals=[],
+        latency_ms=180.0,
+    )
+    assert derive_verdict(spam_newsletter, settings) == Verdict.SAFE
+
+    borderline_phish = ProviderDecisionResult(
+        provider=ProviderName.GEMINI_DECISION,
+        model="gemini-decision-1",
+        mode=QuestionMode.RUBRIC,
+        is_malicious_prob=0.45,
+        threat_category=ThreatCategory.CREDENTIAL_PHISHING,
+        category_probabilities={"credential_phishing": 0.55},
+        risk_score=2.25,
+        confidence=0.55,
+        signals=[],
+        latency_ms=180.0,
+    )
+    assert derive_verdict(borderline_phish, settings) == Verdict.SUSPICIOUS
+
+
+async def test_sliding_window_rate_limiter_enforces_rpm_and_tpm():
+    limiter = SlidingWindowRateLimiter(max_rpm=2, max_tpm=1500)
+    await limiter.acquire(estimated_tokens=800)
+    await limiter.acquire(estimated_tokens=600)
+    try:
+        await limiter.acquire(estimated_tokens=100)
+        assert False, "Expected RPM rate limit"
+    except RateLimitExceededError as exc:
+        assert exc.retry_after_sec >= 1.0
+
+    tpm_limiter = SlidingWindowRateLimiter(max_rpm=10, max_tpm=1000)
+    await tpm_limiter.acquire(estimated_tokens=700)
+    try:
+        await tpm_limiter.acquire(estimated_tokens=400)
+        assert False, "Expected TPM rate limit"
+    except RateLimitExceededError as exc:
+        assert "TPM" in str(exc)
+
+
+def test_normalize_gmail_id_preserves_hex_and_converts_decimal():
+    assert _normalize_gmail_id("ff00425c9e03a6a8", "msg-f") == "ff00425c9e03a6a8"
+    assert _normalize_gmail_id("ae8dbcad3cd4ea3b", "thread-f") == "ae8dbcad3cd4ea3b"
+    assert _normalize_gmail_id("#msg-f:255", "msg-f") == "ff"
+    assert _normalize_gmail_id("#thread-f:4096", "thread-f") == "1000"
+    assert _normalize_gmail_id("sub_abc123", "thread-f") is None

@@ -1,0 +1,32 @@
+/* Scoped styles for flagged link highlights inside Gmail message bodies */
+a.pg-link-flagged {
+  outline: 1px dashed #dc2626 !important;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.pg-link-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: baseline;
+  text-decoration: none !important;
+}
+
+html[data-pg-theme="dark"] a.pg-link-flagged {
+  outline-color: #f87171 !important;
+}
+
+html[data-pg-theme="dark"] .pg-link-tag {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: #1f1215;
+  color: #fca5a5;
+}
