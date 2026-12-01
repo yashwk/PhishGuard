@@ -120,5 +120,18 @@ export interface BenchmarkRun {
 export interface HealthResponse {
   status: string;
   providers: Record<string, { configured: boolean; supports_multimodal: boolean }>;
+  gmail_oauth?: {
+    configured: boolean;
+    connected: boolean;
+    email: string | null;
+  };
   default_mask_pii: boolean;
+}
+
+export interface DemoGmailSendResponse {
+  sent: boolean;
+  message_id: string;
+  thread_id: string;
+  to: string;
+  subject: string;
 }

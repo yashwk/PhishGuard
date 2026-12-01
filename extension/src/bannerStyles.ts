@@ -37,9 +37,28 @@ export const BANNER_SHADOW_CSS = `
 }
 
 .pg-root.tone-safe { border-left-color: var(--safe); }
-.pg-root.tone-suspicious { border-left-color: var(--suspicious); }
+.pg-root.tone-suspicious {
+  background: rgba(217, 119, 6, 0.06);
+  border-color: rgba(217, 119, 6, 0.35);
+  border-left: 4px solid var(--suspicious);
+}
+.pg-root[data-theme="dark"].tone-suspicious {
+  background: rgba(251, 191, 36, 0.08);
+  border-color: rgba(251, 191, 36, 0.35);
+  border-left-color: var(--suspicious);
+}
 .pg-root.tone-malicious,
-.pg-root.tone-error { border-left-color: var(--malicious); }
+.pg-root.tone-error {
+  background: rgba(220, 38, 38, 0.07);
+  border-color: rgba(220, 38, 38, 0.42);
+  border-left: 4px solid var(--malicious);
+}
+.pg-root[data-theme="dark"].tone-malicious,
+.pg-root[data-theme="dark"].tone-error {
+  background: rgba(248, 113, 113, 0.11);
+  border-color: rgba(248, 113, 113, 0.42);
+  border-left-color: var(--malicious);
+}
 
 .pg-row {
   display: flex;
@@ -124,6 +143,37 @@ export const BANNER_SHADOW_CSS = `
   word-break: break-all;
 }
 
+.pg-triage {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-sub);
+  font-size: 12px;
+}
+
+.pg-triage.is-recovery {
+  border-color: rgba(5, 150, 105, 0.45);
+  background: rgba(5, 150, 105, 0.08);
+}
+
+.pg-triage-label {
+  font-weight: 600;
+}
+
+.pg-triage-label.tone-safe { color: var(--safe); }
+.pg-triage-label.tone-malicious { color: var(--malicious); }
+.pg-triage-label.tone-suspicious { color: var(--suspicious); }
+
+.pg-triage-err {
+  color: var(--suspicious);
+  font-size: 11px;
+}
+
 .pg-foot {
   display: flex;
   justify-content: space-between;
@@ -195,22 +245,59 @@ export const ROW_BADGE_SHADOW_CSS = `
 }
 
 .pg-pill.tone-suspicious {
-  color: var(--suspicious);
-  border-color: rgba(217, 119, 6, 0.45);
-}
-
-.pg-pill[data-theme="dark"].tone-suspicious {
-  border-color: rgba(251, 191, 36, 0.4);
-}
-
-.pg-pill.tone-malicious {
-  color: var(--malicious);
-  border-color: rgba(220, 38, 38, 0.5);
+  background: #d97706;
+  color: #ffffff;
+  border-color: #b45309;
   font-weight: 600;
 }
 
+.pg-pill.tone-suspicious:hover {
+  background: #b45309;
+}
+
+.pg-pill[data-theme="dark"].tone-suspicious {
+  background: #f59e0b;
+  color: #111827;
+  border-color: #d97706;
+}
+
+.pg-pill[data-theme="dark"].tone-suspicious:hover {
+  background: #fbbf24;
+}
+
+.pg-pill.tone-malicious {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #b91c1c;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.pg-pill.tone-malicious:hover {
+  background: #b91c1c;
+}
+
 .pg-pill[data-theme="dark"].tone-malicious {
-  border-color: rgba(248, 113, 113, 0.48);
+  background: #ef4444;
+  color: #ffffff;
+  border-color: #dc2626;
+}
+
+.pg-pill[data-theme="dark"].tone-malicious:hover {
+  background: #f87171;
+}
+
+.pg-pill.tone-recovered {
+  background: #059669;
+  color: #ffffff;
+  border-color: #047857;
+  font-weight: 600;
+}
+
+.pg-pill[data-theme="dark"].tone-recovered {
+  background: #34d399;
+  color: #0f172a;
+  border-color: #10b981;
 }
 
 .pg-pill.is-idle {

@@ -11,6 +11,9 @@ from app.providers.base import (
     RISK_SCORE_CRITERIA,
     RISK_SCORE_INSTRUCTIONS,
     SIGNAL_SPECS,
+    SPAM_TRIAGE_CRITERIA,
+    SPAM_TRIAGE_INSTRUCTIONS,
+    SPAM_TRIAGE_REASONS,
     THREAT_CATEGORY_CRITERIA,
     THREAT_CATEGORY_INSTRUCTIONS,
     estimate_cost_usd,
@@ -21,11 +24,13 @@ from app.schemas import (
     ProviderName,
     QuestionMode,
     SignalResult,
+    SpamTriageCategory,
+    SpamTriageResult,
     ThreatCategory,
 )
 
 
-def _build_questions(mode: QuestionMode) -> dict[str, dict[str, Any]]:
+def _build_questions(mode: QuestionMode, spam_triage: bool = False) -> dict[str, dict[str, Any]]:
     questions: dict[str, dict[str, Any]] = {
         "is_malicious": {
             "type": "noul",
@@ -48,6 +53,12 @@ def _build_questions(mode: QuestionMode) -> dict[str, dict[str, Any]]:
                 "type": "noul",
                 "instructions": spec.instructions,
             }
+    if spam_triage:
+        questions["spam_triage"] = {
+            "type": "choice",
+            "instructions": SPAM_TRIAGE_INSTRUCTIONS,
+            "criteria": SPAM_TRIAGE_CRITERIA,
+        }
     return questions
 
 
@@ -103,11 +114,12 @@ class GeminiDecisionProvider:
         self,
         envelope: MessageEnvelope,
         mode: QuestionMode = QuestionMode.RUBRIC,
+        spam_triage: bool = False,
     ) -> ProviderDecisionResult:
         if not self._client:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
 
-        questions = _build_questions(mode)
+        questions = _build_questions(mode, spam_triage=spam_triage)
         decision_input = _build_input(envelope)
 
         started = time.perf_counter()
@@ -152,6 +164,26 @@ class GeminiDecisionProvider:
                     )
                 )
 
+        triage_result: SpamTriageResult | None = None
+        if spam_triage and "spam_triage" in answers:
+            triage_ans = answers["spam_triage"]
+            triage_str = str(
+                getattr(triage_ans, "choice", SpamTriageCategory.MARKETING_SPAM.value)
+            )
+            try:
+                triage_cat = SpamTriageCategory(triage_str)
+            except ValueError:
+                triage_cat = SpamTriageCategory.MARKETING_SPAM
+            raw_triage_probs = getattr(triage_ans, "probabilities", {}) or {}
+            triage_probs = {str(k): float(v) for k, v in raw_triage_probs.items()}
+            triage_conf = float(triage_probs.get(triage_cat.value, 0.0))
+            triage_result = SpamTriageResult(
+                category=triage_cat,
+                confidence=round(triage_conf, 4),
+                probabilities=triage_probs,
+                reason=SPAM_TRIAGE_REASONS.get(triage_cat, ""),
+            )
+
         usage = getattr(response, "usage", None)
         input_tokens = int(getattr(usage, "total_input_tokens", 0) or 0)
         output_tokens = int(getattr(usage, "total_output_tokens", 0) or 0)
@@ -171,4 +203,5 @@ class GeminiDecisionProvider:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             estimated_cost_usd=estimate_cost_usd(self.name, input_tokens),
+            spam_triage=triage_result,
         )

@@ -1,7 +1,9 @@
-"""Google OAuth 2.0 and Gmail REST API client for raw RFC 2822 email retrieval."""
+"""Google OAuth 2.0 and Gmail REST API client for raw RFC 2822 retrieval and demo send."""
 
 import base64
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formataddr
 from urllib.parse import urlencode
 import httpx
 
@@ -12,10 +14,20 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 
 
 class GmailNotConnectedError(RuntimeError):
     """Raised when Gmail REST API is requested without an active OAuth session."""
+
+
+class GmailSendPermissionError(RuntimeError):
+    """Raised when Gmail OAuth token does not include the gmail.send scope."""
+
+
+class GmailModifyPermissionError(RuntimeError):
+    """Raised when Gmail OAuth token does not include the gmail.modify scope."""
 
 
 def _normalize_gmail_id(raw_id: str | None, prefix: str) -> str | None:
@@ -47,7 +59,7 @@ class GmailOAuthService:
             "client_id": self.settings.google_client_id,
             "redirect_uri": self.settings.google_redirect_uri,
             "response_type": "code",
-            "scope": f"{GMAIL_READONLY_SCOPE} openid email",
+            "scope": f"{GMAIL_READONLY_SCOPE} {GMAIL_SEND_SCOPE} {GMAIL_MODIFY_SCOPE} openid email",
             "access_type": "offline",
             "prompt": "consent",
             "state": state,
@@ -209,3 +221,116 @@ class GmailOAuthService:
             raise ValueError("Gmail message returned empty raw payload.")
         padded = raw_b64 + "=" * (-len(raw_b64) % 4)
         return base64.urlsafe_b64decode(padded.encode("ascii")), resolved_msg_id
+
+    async def send_email(
+        self,
+        *,
+        subject: str,
+        body_text: str,
+        to_email: str | None = None,
+        sender_display: str | None = None,
+    ) -> dict[str, object]:
+        """Send an email via Gmail REST API using the connected account."""
+        clean_subject = subject.strip()
+        clean_body = body_text.strip()
+        if not clean_subject or not clean_body:
+            raise ValueError("Subject and body_text are required.")
+
+        access_token = await self._get_valid_access_token()
+        headers = {"Authorization": f"Bearer {access_token}"}
+        token_row = await self.db.get_oauth_token("google")
+        connected_email = (token_row.get("email") if token_row else None) or ""
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            if not connected_email:
+                profile_res = await client.get(f"{GMAIL_API_BASE}/profile", headers=headers)
+                if profile_res.status_code == 401:
+                    raise GmailNotConnectedError("Gmail OAuth unauthorized.")
+                profile_res.raise_for_status()
+                connected_email = profile_res.json().get("emailAddress") or ""
+
+            target_email = (to_email or connected_email).strip()
+            if not target_email:
+                raise ValueError("Recipient email could not be determined.")
+
+            msg = EmailMessage()
+            msg["Subject"] = clean_subject
+            msg["To"] = target_email
+            if connected_email:
+                msg["From"] = (
+                    formataddr((sender_display.strip(), connected_email))
+                    if sender_display and sender_display.strip()
+                    else connected_email
+                )
+            msg.set_content(clean_body)
+
+            raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+            res = await client.post(
+                f"{GMAIL_API_BASE}/messages/send",
+                json={"raw": raw_b64},
+                headers=headers,
+            )
+            if res.status_code == 401:
+                raise GmailNotConnectedError("Gmail OAuth unauthorized.")
+            if res.status_code == 403:
+                raise GmailSendPermissionError(
+                    "Gmail OAuth lacks send permission (gmail.send). Reconnect Gmail to grant send access."
+                )
+            res.raise_for_status()
+            data = res.json()
+
+        return {
+            "sent": True,
+            "message_id": data.get("id", ""),
+            "thread_id": data.get("threadId", ""),
+            "to": target_email,
+            "subject": clean_subject,
+        }
+
+    async def move_to_inbox(
+        self,
+        *,
+        thread_id: str | None = None,
+        message_id: str | None = None,
+    ) -> dict[str, object]:
+        """Remove SPAM label and add INBOX label for a false-positive Spam thread/message."""
+        clean_tid = _normalize_gmail_id(thread_id, "thread-f")
+        clean_mid = _normalize_gmail_id(message_id, "msg-f")
+        if not clean_tid and not clean_mid:
+            raise ValueError("A valid Gmail thread_id or message_id is required to move to Inbox.")
+
+        access_token = await self._get_valid_access_token()
+        headers = {"Authorization": f"Bearer {access_token}"}
+        body = {"addLabelIds": ["INBOX"], "removeLabelIds": ["SPAM"]}
+
+        endpoint = (
+            f"{GMAIL_API_BASE}/threads/{clean_tid}/modify"
+            if clean_tid
+            else f"{GMAIL_API_BASE}/messages/{clean_mid}/modify"
+        )
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.post(endpoint, json=body, headers=headers)
+            if res.status_code == 401:
+                raise GmailNotConnectedError("Gmail OAuth unauthorized.")
+            if res.status_code == 403:
+                raise GmailModifyPermissionError(
+                    "Gmail OAuth lacks modify permission (gmail.modify). Reconnect Gmail to move messages out of Spam."
+                )
+            res.raise_for_status()
+            data = res.json()
+
+        labels: list[str] = []
+        if clean_tid:
+            msgs = data.get("messages") or []
+            if msgs:
+                labels = list(msgs[-1].get("labelIds") or [])
+        else:
+            labels = list(data.get("labelIds") or [])
+
+        return {
+            "moved": True,
+            "thread_id": clean_tid or data.get("threadId", ""),
+            "message_id": clean_mid or "",
+            "label_ids": labels,
+        }

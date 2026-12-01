@@ -8,6 +8,7 @@ from app.schemas import (
     ProviderDecisionResult,
     ProviderName,
     QuestionMode,
+    SpamTriageCategory,
     ThreatCategory,
 )
 
@@ -114,6 +115,38 @@ IS_MALICIOUS_INSTRUCTIONS = (
 THREAT_CATEGORY_INSTRUCTIONS = "Classify this message into the single best-matching threat category."
 RISK_SCORE_INSTRUCTIONS = "Rate the overall security risk severity of this message."
 
+SPAM_TRIAGE_INSTRUCTIONS = (
+    "This email was placed in the Spam folder. Determine whether it is a false positive "
+    "(such as a genuine OTP/2FA login code needed by the user, an authentic security alert, "
+    "or legitimate personal/transactional mail) or actual spam or a security threat."
+)
+
+SPAM_TRIAGE_CRITERIA: dict[str, str] = {
+    SpamTriageCategory.GENUINE_OTP_OR_SECURITY.value: (
+        "Authentic one-time passcode (OTP), 2FA verification code, password reset, or genuine "
+        "account security notice from a real service that the user needs in their inbox."
+    ),
+    SpamTriageCategory.GENUINE_TRANSACTIONAL.value: (
+        "Legitimate personal email, expected order/shipping receipt, bank statement, calendar "
+        "invite, or normal business correspondence mistakenly placed in Spam."
+    ),
+    SpamTriageCategory.MARKETING_SPAM.value: (
+        "Unsolicited promotional newsletter, cold sales outreach, or bulk marketing without "
+        "credential or financial theft intent."
+    ),
+    SpamTriageCategory.MALICIOUS_THREAT.value: (
+        "Phishing, fake OTP/login harvesting, BEC fraud, scam lure, or malicious payload that "
+        "must remain out of the primary inbox."
+    ),
+}
+
+SPAM_TRIAGE_REASONS: dict[SpamTriageCategory, str] = {
+    SpamTriageCategory.GENUINE_OTP_OR_SECURITY: "Genuine OTP / 2FA or authentic security notice",
+    SpamTriageCategory.GENUINE_TRANSACTIONAL: "Legitimate personal or transactional email",
+    SpamTriageCategory.MARKETING_SPAM: "Unsolicited promotional or bulk spam",
+    SpamTriageCategory.MALICIOUS_THREAT: "Malicious threat — keep in Spam",
+}
+
 
 def estimate_cost_usd(provider: ProviderName, input_tokens: int) -> float:
     """Compute estimated API cost in USD from input token count (System 1 has 0 output tokens)."""
@@ -135,6 +168,7 @@ class DecisionProvider(Protocol):
         self,
         envelope: MessageEnvelope,
         mode: QuestionMode = QuestionMode.RUBRIC,
+        spam_triage: bool = False,
     ) -> ProviderDecisionResult:
         """Evaluate a normalized MessageEnvelope in a single System 1 pass."""
         ...

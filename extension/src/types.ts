@@ -13,6 +13,7 @@ export interface ExtensionSettings {
   autoScan: boolean;
   hoverScan: boolean;
   maskPii: boolean;
+  autoMoveSpam: boolean;
 }
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -24,6 +25,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   autoScan: true,
   hoverScan: true,
   maskPii: true,
+  autoMoveSpam: true,
 };
 
 export interface LinkItem {
@@ -52,6 +54,20 @@ export interface InboxRowPayload {
   snippet: string;
 }
 
+export type SpamTriageCategory =
+  | "genuine_otp_or_security"
+  | "genuine_transactional"
+  | "marketing_spam"
+  | "malicious_threat";
+
+export interface SpamTriageResult {
+  category: SpamTriageCategory;
+  confidence: number;
+  probabilities: Record<string, number>;
+  recommend_inbox_recovery: boolean;
+  reason: string;
+}
+
 export interface CachedVerdict {
   scan_id: string;
   verdict: Verdict;
@@ -62,6 +78,9 @@ export interface CachedVerdict {
   latency_ms: number;
   mode: string;
   created_at: string;
+  spam_triage?: SpamTriageResult | null;
+  moved_to_inbox?: boolean;
+  move_error?: string;
 }
 
 export interface SignalResult {
@@ -107,4 +126,7 @@ export interface ScanResponse {
     ids_masked: number;
     names_masked: number;
   };
+  spam_triage?: SpamTriageResult | null;
+  moved_to_inbox?: boolean;
+  move_error?: string;
 }

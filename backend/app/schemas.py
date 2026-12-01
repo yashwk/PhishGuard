@@ -36,6 +36,23 @@ class ThreatCategory(str, Enum):
     SPAM = "spam"
 
 
+class SpamTriageCategory(str, Enum):
+    GENUINE_OTP_OR_SECURITY = "genuine_otp_or_security"
+    GENUINE_TRANSACTIONAL = "genuine_transactional"
+    MARKETING_SPAM = "marketing_spam"
+    MALICIOUS_THREAT = "malicious_threat"
+
+
+class SpamTriageResult(BaseModel):
+    """Extra System 1 triage result for emails scanned from the Spam folder."""
+
+    category: SpamTriageCategory
+    confidence: float
+    probabilities: dict[str, float] = Field(default_factory=dict)
+    recommend_inbox_recovery: bool = False
+    reason: str = ""
+
+
 class AuthSignals(BaseModel):
     """Email authentication and routing indicators extracted from MIME headers."""
 
@@ -186,6 +203,7 @@ class ProviderDecisionResult(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
+    spam_triage: SpamTriageResult | None = None
 
 
 class LinkItem(BaseModel):
@@ -210,6 +228,7 @@ class ScanTextRequest(BaseModel):
     provider: ProviderName = ProviderName.GEMINI_DECISION
     mode: QuestionMode = QuestionMode.RUBRIC
     mask_pii: bool | None = None
+    spam_triage: bool = False
 
 
 class GmailScanRequest(BaseModel):
@@ -221,6 +240,43 @@ class GmailScanRequest(BaseModel):
     max_age_days: int | None = None
     mode: QuestionMode = QuestionMode.RUBRIC
     mask_pii: bool | None = None
+    spam_triage: bool = False
+
+
+class GmailMoveInboxRequest(BaseModel):
+    """Request body for moving a false-positive Spam thread/message into Inbox."""
+
+    thread_id: str | None = None
+    message_id: str | None = None
+
+
+class GmailMoveInboxResponse(BaseModel):
+    """Confirmation after removing SPAM and adding INBOX label via Gmail API."""
+
+    moved: bool = True
+    thread_id: str = ""
+    message_id: str = ""
+    label_ids: list[str] = Field(default_factory=list)
+
+
+class DemoGmailSendRequest(BaseModel):
+    """Request to send a demo email (preset or custom) via the connected Gmail account."""
+
+    preset: str | None = None
+    to_email: str | None = None
+    subject: str | None = None
+    sender_display: str | None = None
+    body_text: str | None = None
+
+
+class DemoGmailSendResponse(BaseModel):
+    """Confirmation payload after sending a demo email through Gmail."""
+
+    sent: bool = True
+    message_id: str
+    thread_id: str
+    to: str
+    subject: str
 
 
 class HistoryLookupRequest(BaseModel):
@@ -254,6 +310,7 @@ class ScanResponse(BaseModel):
     urls_detected: list[ExtractedURL]
     auth_signals: AuthSignals
     masked_preview: str
+    spam_triage: SpamTriageResult | None = None
 
 
 class FeedbackRequest(BaseModel):

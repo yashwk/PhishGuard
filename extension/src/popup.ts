@@ -12,11 +12,20 @@ const themeSelect = document.getElementById("theme") as HTMLSelectElement;
 const autoScanCheck = document.getElementById("auto-scan") as HTMLInputElement;
 const hoverScanCheck = document.getElementById("hover-scan") as HTMLInputElement;
 const maskPiiCheck = document.getElementById("mask-pii") as HTMLInputElement;
+const autoMoveSpamCheck = document.getElementById("auto-move-spam") as HTMLInputElement;
 const saveBtn = document.getElementById("save-btn") as HTMLButtonElement;
 const openDashBtn = document.getElementById("open-dash-btn") as HTMLButtonElement;
 const statusEl = document.getElementById("status") as HTMLDivElement;
 const gmailStatusText = document.getElementById("gmail-status-text") as HTMLSpanElement;
 const gmailAuthBtn = document.getElementById("gmail-auth-btn") as HTMLButtonElement;
+const demoBox = document.getElementById("demo-box") as HTMLDivElement;
+const demoPresetSelect = document.getElementById("demo-preset") as HTMLSelectElement;
+const sendDemoBtn = document.getElementById("send-demo-btn") as HTMLButtonElement;
+
+function setStatus(message: string, isWarn = false) {
+  statusEl.textContent = message;
+  statusEl.style.color = isWarn ? "var(--warn)" : "var(--ok)";
+}
 
 function applyTheme(choice: ThemeChoice) {
   const resolved =
@@ -41,6 +50,7 @@ async function refreshGmailStatus(backendUrl: string) {
     if (!data.configured) {
       gmailStatusText.textContent = "DOM mode (OAuth unconfigured)";
       gmailAuthBtn.hidden = true;
+      demoBox.hidden = true;
       return;
     }
     gmailAuthBtn.hidden = false;
@@ -48,14 +58,17 @@ async function refreshGmailStatus(backendUrl: string) {
       gmailStatusText.textContent = data.email ? `Connected: ${data.email}` : "Connected";
       gmailAuthBtn.textContent = "Disconnect";
       gmailAuthBtn.dataset.action = "disconnect";
+      demoBox.hidden = false;
     } else {
       gmailStatusText.textContent = "Not connected (DOM mode)";
       gmailAuthBtn.textContent = "Connect";
       gmailAuthBtn.dataset.action = "connect";
+      demoBox.hidden = true;
     }
   } catch {
     gmailStatusText.textContent = "Backend unreachable";
     gmailAuthBtn.hidden = true;
+    demoBox.hidden = true;
   }
 }
 
@@ -68,6 +81,7 @@ async function init() {
   autoScanCheck.checked = stored.autoScan;
   hoverScanCheck.checked = stored.hoverScan;
   maskPiiCheck.checked = stored.maskPii;
+  autoMoveSpamCheck.checked = stored.autoMoveSpam;
   applyTheme(stored.theme);
   await refreshGmailStatus(stored.backendUrl);
 }
@@ -100,13 +114,48 @@ saveBtn.addEventListener("click", async () => {
     autoScan: autoScanCheck.checked,
     hoverScan: hoverScanCheck.checked,
     maskPii: maskPiiCheck.checked,
+    autoMoveSpam: autoMoveSpamCheck.checked,
   };
   await chrome.storage.sync.set(updated);
   applyTheme(updated.theme);
-  statusEl.textContent = "Settings saved.";
+  setStatus("Settings saved.");
   window.setTimeout(() => {
     statusEl.textContent = "";
   }, 2000);
+});
+
+sendDemoBtn.addEventListener("click", async () => {
+  const base = (backendInput.value.trim() || DEFAULT_SETTINGS.backendUrl).replace(/\/+$/, "");
+  sendDemoBtn.disabled = true;
+  sendDemoBtn.textContent = "Sending...";
+  setStatus("");
+  try {
+    const res = await fetch(`${base}/api/demo/send-gmail`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preset: demoPresetSelect.value }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      detail?: string;
+      to?: string;
+      subject?: string;
+    };
+    if (!res.ok) {
+      if (res.status === 403 || res.status === 401) {
+        gmailAuthBtn.hidden = false;
+        gmailAuthBtn.textContent = "Reconnect";
+        gmailAuthBtn.dataset.action = "connect";
+      }
+      setStatus(body.detail || `Failed (${res.status})`, true);
+      return;
+    }
+    setStatus(`Sent to ${body.to || "inbox"}. Refresh Gmail to view.`);
+  } catch {
+    setStatus("Backend unreachable", true);
+  } finally {
+    sendDemoBtn.disabled = false;
+    sendDemoBtn.textContent = "Send";
+  }
 });
 
 openDashBtn.addEventListener("click", () => {

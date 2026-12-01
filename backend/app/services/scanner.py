@@ -6,7 +6,7 @@ import uuid
 from app.config import Settings
 from app.db import PhishGuardDB
 from app.parsers.pii_masker import mask_envelope_pii
-from app.providers.base import DecisionProvider
+from app.providers.base import DecisionProvider, SPAM_TRIAGE_REASONS
 from app.providers.gemini_decision import GeminiDecisionProvider
 from app.services.rate_limiter import SlidingWindowRateLimiter
 from app.schemas import (
@@ -15,6 +15,8 @@ from app.schemas import (
     ProviderName,
     QuestionMode,
     ScanResponse,
+    SpamTriageCategory,
+    SpamTriageResult,
     ThreatCategory,
     Verdict,
 )
@@ -95,6 +97,7 @@ class ScannerService:
         mode: QuestionMode = QuestionMode.RUBRIC,
         mask_pii: bool | None = None,
         thread_key: str | None = None,
+        spam_triage: bool = False,
     ) -> ScanResponse:
         use_mask = self.settings.phishguard_default_mask_pii if mask_pii is None else mask_pii
         sanitized = mask_envelope_pii(envelope, enabled=use_mask)
@@ -104,9 +107,30 @@ class ScannerService:
         await self.rate_limiter.acquire(estimated_tokens=est_tokens)
 
         provider = self.providers[provider_name]
-        decision = await provider.evaluate(sanitized, mode=mode)
+        decision = await provider.evaluate(sanitized, mode=mode, spam_triage=spam_triage)
         await self.rate_limiter.record_actual_tokens(est_tokens, decision.input_tokens)
         verdict = derive_verdict(decision, self.settings)
+
+        triage_out: SpamTriageResult | None = None
+        if decision.spam_triage is not None:
+            triage = decision.spam_triage
+            is_genuine = triage.category in {
+                SpamTriageCategory.GENUINE_OTP_OR_SECURITY,
+                SpamTriageCategory.GENUINE_TRANSACTIONAL,
+            }
+            recommend_recovery = (
+                verdict == Verdict.SAFE
+                and decision.is_malicious_prob < 0.25
+                and is_genuine
+                and triage.confidence >= 0.65
+            )
+            triage_out = SpamTriageResult(
+                category=triage.category,
+                confidence=triage.confidence,
+                probabilities=triage.probabilities,
+                recommend_inbox_recovery=recommend_recovery,
+                reason=triage.reason or SPAM_TRIAGE_REASONS.get(triage.category, ""),
+            )
 
         scan_id = uuid.uuid4().hex
         created_at = datetime.now(timezone.utc).isoformat()
@@ -135,6 +159,7 @@ class ScannerService:
             urls_detected=sanitized.urls,
             auth_signals=sanitized.auth_signals,
             masked_preview=masked_preview,
+            spam_triage=triage_out,
         )
 
         await self.db.insert_scan(

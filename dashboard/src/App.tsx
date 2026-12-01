@@ -6,6 +6,7 @@ import {
   scanEmlFile,
   scanMultimodalFile,
   scanText,
+  sendDemoGmail,
   submitFeedback,
 } from "./api";
 import { BenchmarkView } from "./components/BenchmarkView";
@@ -56,6 +57,14 @@ const PRESETS: Record<
     senderAddress: "exec.office.mercer@gmail.com",
     body: "Are you at your desk? I am tied up in board meetings. Please wire $24,500 to our new legal counsel account today and reply once initiated—do not call.",
   },
+  spam: {
+    label: "Sample: Promotional Spam",
+    channel: "email_text",
+    subject: "Claim your $500 VIP Partner Reward Voucher before midnight",
+    senderDisplay: "Rewards Desk",
+    senderAddress: "rewards@promo-claim-center.info",
+    body: "Congratulations! Your email was selected for an exclusive $500 partner gift card. Tap https://promo-claim-center.info/redeem within 30 minutes to claim your prize or forfeit eligibility.",
+  },
   smishing: {
     label: "Sample: SMS Smishing",
     channel: "sms",
@@ -100,7 +109,10 @@ export function App() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [sendingDemo, setSendingDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
+  const [needsGmailReconnect, setNeedsGmailReconnect] = useState(false);
   const [results, setResults] = useState<ScanResponse[]>([]);
 
   const loadData = useCallback(async () => {
@@ -129,12 +141,42 @@ export function App() {
     setBodyText(p.body);
     setSelectedFile(null);
     setError(null);
+    setDemoNotice(null);
+    setNeedsGmailReconnect(false);
+  };
+
+  const handleSendDemoGmail = async () => {
+    setSendingDemo(true);
+    setError(null);
+    setDemoNotice(null);
+    setNeedsGmailReconnect(false);
+    try {
+      if (!subject.trim() || !bodyText.trim()) {
+        throw new Error("Subject and message body are required to send a demo email.");
+      }
+      const res = await sendDemoGmail({
+        subject,
+        sender_display: senderDisplay || undefined,
+        body_text: bodyText,
+      });
+      setDemoNotice(`Sent to ${res.to} (${res.subject}). Open Gmail to test flagging.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to send demo email.";
+      if (msg.toLowerCase().includes("gmail.send") || msg.toLowerCase().includes("not connected")) {
+        setNeedsGmailReconnect(true);
+      }
+      setError(msg);
+    } finally {
+      setSendingDemo(false);
+    }
   };
 
   const handleScan = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setDemoNotice(null);
+    setNeedsGmailReconnect(false);
     setResults([]);
 
     try {
@@ -247,6 +289,8 @@ export function App() {
                     onClick={() => {
                       setChannel(c.id);
                       setError(null);
+                      setDemoNotice(null);
+                      setNeedsGmailReconnect(false);
                     }}
                   >
                     {c.label}
@@ -404,14 +448,51 @@ export function App() {
                 </div>
               )}
 
-              {error && <div className="pg-error">{error}</div>}
+              {error && (
+                <div className="pg-error">
+                  <span>{error}</span>
+                  {needsGmailReconnect && (
+                    <a
+                      className="pg-btn pg-btn-ghost pg-btn-compact"
+                      href="/api/auth/google/login"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Reconnect Gmail
+                    </a>
+                  )}
+                </div>
+              )}
+
+              {demoNotice && <div className="pg-notice">{demoNotice}</div>}
             </div>
 
             <div className="pg-composer-foot">
               <span className="pg-muted mono">Single prefill pass · 0 output tokens</span>
-              <button className="pg-btn pg-btn-primary" type="submit" disabled={loading}>
-                {loading ? "Analyzing..." : "Analyze"}
-              </button>
+              <div className="pg-composer-actions">
+                {channel === "email_text" && health?.gmail_oauth?.configured && (
+                  <button
+                    className="pg-btn pg-btn-ghost"
+                    type="button"
+                    disabled={loading || sendingDemo}
+                    onClick={() => void handleSendDemoGmail()}
+                    title={
+                      health.gmail_oauth.connected
+                        ? `Send this email to ${health.gmail_oauth.email ?? "connected Gmail"} for a live demo`
+                        : "Connect Gmail OAuth first"
+                    }
+                  >
+                    {sendingDemo ? "Sending..." : "Send to Gmail"}
+                  </button>
+                )}
+                <button
+                  className="pg-btn pg-btn-primary"
+                  type="submit"
+                  disabled={loading || sendingDemo}
+                >
+                  {loading ? "Analyzing..." : "Analyze"}
+                </button>
+              </div>
             </div>
           </form>
 

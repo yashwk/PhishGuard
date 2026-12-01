@@ -1,10 +1,17 @@
 """API and verdict integration tests using mocked System 1 providers."""
 
+from urllib.parse import unquote_plus
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.services.gmail_oauth import _normalize_gmail_id
+from app.services.gmail_oauth import (
+    GMAIL_MODIFY_SCOPE,
+    GMAIL_SEND_SCOPE,
+    GmailModifyPermissionError,
+    GmailSendPermissionError,
+    _normalize_gmail_id,
+)
 from app.services.rate_limiter import RateLimitExceededError, SlidingWindowRateLimiter
 from app.services.scanner import derive_verdict
 from app.schemas import (
@@ -13,18 +20,29 @@ from app.schemas import (
     ProviderName,
     QuestionMode,
     SignalResult,
+    SpamTriageCategory,
+    SpamTriageResult,
     ThreatCategory,
     Verdict,
 )
 
 
 class FakeProvider:
-    def __init__(self, name: ProviderName, supports_multimodal: bool, prob: float, category: ThreatCategory, score: float) -> None:
+    def __init__(
+        self,
+        name: ProviderName,
+        supports_multimodal: bool,
+        prob: float,
+        category: ThreatCategory,
+        score: float,
+        triage: SpamTriageResult | None = None,
+    ) -> None:
         self.name = name
         self.supports_multimodal = supports_multimodal
         self._prob = prob
         self._category = category
         self._score = score
+        self._triage = triage
 
     def is_configured(self) -> bool:
         return True
@@ -33,6 +51,7 @@ class FakeProvider:
         self,
         envelope: MessageEnvelope,
         mode: QuestionMode = QuestionMode.RUBRIC,
+        spam_triage: bool = False,
     ) -> ProviderDecisionResult:
         signals = []
         if mode == QuestionMode.RUBRIC:
@@ -64,6 +83,7 @@ class FakeProvider:
             input_tokens=200,
             output_tokens=0,
             estimated_cost_usd=0.00002,
+            spam_triage=self._triage if spam_triage else None,
         )
 
 
@@ -213,3 +233,111 @@ def test_normalize_gmail_id_preserves_hex_and_converts_decimal():
     assert _normalize_gmail_id("#msg-f:255", "msg-f") == "ff"
     assert _normalize_gmail_id("#thread-f:4096", "thread-f") == "1000"
     assert _normalize_gmail_id("sub_abc123", "thread-f") is None
+
+
+def test_demo_send_gmail_endpoint_and_oauth_scope(tmp_path):
+    settings = Settings(
+        gemini_api_key="dummy",
+        google_client_id="cid",
+        google_client_secret="csec",
+        phishguard_db_path=str(tmp_path / "demo.db"),
+    )
+    app = create_app(settings_override=settings)
+    assert GMAIL_SEND_SCOPE in unquote_plus(app.state.gmail_oauth.build_auth_url())
+
+    with TestClient(app) as client:
+        unauth = client.post("/api/demo/send-gmail", json={"preset": "phishing"})
+        assert unauth.status_code == 401
+
+        bad_preset = client.post("/api/demo/send-gmail", json={"preset": "unknown"})
+        assert bad_preset.status_code == 400
+
+        async def fake_send_forbidden(**_kwargs):
+            raise GmailSendPermissionError("Missing gmail.send scope")
+
+        app.state.gmail_oauth.send_email = fake_send_forbidden
+        forbidden = client.post("/api/demo/send-gmail", json={"preset": "spam"})
+        assert forbidden.status_code == 403
+
+        async def fake_send_ok(**kwargs):
+            return {
+                "sent": True,
+                "message_id": "msg-demo-1",
+                "thread_id": "thread-demo-1",
+                "to": kwargs.get("to_email") or "demo@gmail.com",
+                "subject": kwargs["subject"],
+            }
+
+        app.state.gmail_oauth.send_email = fake_send_ok
+        ok = client.post("/api/demo/send-gmail", json={"preset": "phishing"})
+        assert ok.status_code == 200
+        body = ok.json()
+        assert body["sent"] is True
+        assert body["message_id"] == "msg-demo-1"
+        assert "Microsoft 365" in body["subject"]
+
+
+def test_spam_triage_and_move_to_inbox_endpoint(tmp_path):
+    settings = Settings(
+        gemini_api_key="dummy",
+        google_client_id="cid",
+        google_client_secret="csec",
+        phishguard_db_path=str(tmp_path / "triage.db"),
+    )
+    app = create_app(settings_override=settings)
+    assert GMAIL_MODIFY_SCOPE in unquote_plus(app.state.gmail_oauth.build_auth_url())
+
+    app.state.scanner.providers = {
+        ProviderName.GEMINI_DECISION: FakeProvider(
+            ProviderName.GEMINI_DECISION,
+            True,
+            0.05,
+            ThreatCategory.BENIGN,
+            0.4,
+            triage=SpamTriageResult(
+                category=SpamTriageCategory.GENUINE_OTP_OR_SECURITY,
+                confidence=0.92,
+                probabilities={"genuine_otp_or_security": 0.92},
+            ),
+        ),
+    }
+
+    with TestClient(app) as client:
+        scan_resp = client.post(
+            "/api/scan",
+            json={
+                "channel": "email_text",
+                "subject": "Your login verification code is 492811",
+                "body_text": "Use code 492811 to sign in to your account.",
+                "spam_triage": True,
+            },
+        )
+        assert scan_resp.status_code == 200
+        data = scan_resp.json()
+        assert data["verdict"] == "Safe"
+        assert data["spam_triage"]["category"] == "genuine_otp_or_security"
+        assert data["spam_triage"]["recommend_inbox_recovery"] is True
+
+        unauth = client.post("/api/gmail/move-to-inbox", json={"thread_id": "abc123"})
+        assert unauth.status_code == 401
+
+        async def fake_move_forbidden(**_kwargs):
+            raise GmailModifyPermissionError("Missing gmail.modify scope")
+
+        app.state.gmail_oauth.move_to_inbox = fake_move_forbidden
+        forbidden = client.post("/api/gmail/move-to-inbox", json={"thread_id": "abc123"})
+        assert forbidden.status_code == 403
+
+        async def fake_move_ok(**kwargs):
+            return {
+                "moved": True,
+                "thread_id": kwargs.get("thread_id") or "",
+                "message_id": "",
+                "label_ids": ["INBOX"],
+            }
+
+        app.state.gmail_oauth.move_to_inbox = fake_move_ok
+        moved = client.post("/api/gmail/move-to-inbox", json={"thread_id": "abc123"})
+        assert moved.status_code == 200
+        assert moved.json()["moved"] is True
+        assert moved.json()["label_ids"] == ["INBOX"]

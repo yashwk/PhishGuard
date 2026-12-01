@@ -30,3 +30,124 @@ html[data-pg-theme="dark"] .pg-link-tag {
   background: #1f1215;
   color: #fca5a5;
 }
+
+/* Pronounced full-row card styling on Gmail inbox homepage */
+tr.zA[data-pg-verdict="malicious"] {
+  background-color: rgba(220, 38, 38, 0.11) !important;
+}
+
+tr.zA[data-pg-verdict="malicious"]:hover {
+  background-color: rgba(220, 38, 38, 0.17) !important;
+}
+
+tr.zA[data-pg-verdict="malicious"] > td {
+  background-color: transparent !important;
+  box-shadow: inset 0 -1px 0 rgba(220, 38, 38, 0.22) !important;
+}
+
+tr.zA[data-pg-verdict="malicious"] > td:first-child {
+  box-shadow:
+    inset 4px 0 0 #dc2626,
+    inset 0 -1px 0 rgba(220, 38, 38, 0.22) !important;
+}
+
+tr.zA[data-pg-verdict="malicious"] .yP,
+tr.zA[data-pg-verdict="malicious"] .zF,
+tr.zA[data-pg-verdict="malicious"] .bog {
+  color: #991b1b !important;
+  font-weight: 700 !important;
+}
+
+tr.zA[data-pg-verdict="suspicious"] {
+  background-color: rgba(217, 119, 6, 0.08) !important;
+}
+
+tr.zA[data-pg-verdict="suspicious"]:hover {
+  background-color: rgba(217, 119, 6, 0.13) !important;
+}
+
+tr.zA[data-pg-verdict="suspicious"] > td {
+  background-color: transparent !important;
+  box-shadow: inset 0 -1px 0 rgba(217, 119, 6, 0.2) !important;
+}
+
+tr.zA[data-pg-verdict="suspicious"] > td:first-child {
+  box-shadow:
+    inset 4px 0 0 #d97706,
+    inset 0 -1px 0 rgba(217, 119, 6, 0.2) !important;
+}
+
+tr.zA[data-pg-verdict="suspicious"] .yP,
+tr.zA[data-pg-verdict="suspicious"] .zF,
+tr.zA[data-pg-verdict="suspicious"] .bog {
+  color: #92400e !important;
+  font-weight: 600 !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"] {
+  background-color: rgba(248, 113, 113, 0.15) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"]:hover {
+  background-color: rgba(248, 113, 113, 0.22) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"] > td {
+  box-shadow: inset 0 -1px 0 rgba(248, 113, 113, 0.25) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"] > td:first-child {
+  box-shadow:
+    inset 4px 0 0 #f87171,
+    inset 0 -1px 0 rgba(248, 113, 113, 0.25) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"] .yP,
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"] .zF,
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="malicious"] .bog {
+  color: #fecaca !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"] {
+  background-color: rgba(251, 191, 36, 0.11) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"]:hover {
+  background-color: rgba(251, 191, 36, 0.17) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"] > td {
+  box-shadow: inset 0 -1px 0 rgba(251, 191, 36, 0.22) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"] > td:first-child {
+  box-shadow:
+    inset 4px 0 0 #fbbf24,
+    inset 0 -1px 0 rgba(251, 191, 36, 0.22) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"] .yP,
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"] .zF,
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="suspicious"] .bog {
+  color: #fde68a !important;
+}
+
+tr.zA[data-pg-verdict="recovered"] {
+  background-color: rgba(5, 150, 105, 0.08) !important;
+}
+
+tr.zA[data-pg-verdict="recovered"] > td {
+  background-color: transparent !important;
+}
+
+tr.zA[data-pg-verdict="recovered"] > td:first-child {
+  box-shadow: inset 4px 0 0 #059669 !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="recovered"] {
+  background-color: rgba(52, 211, 153, 0.1) !important;
+}
+
+html[data-pg-theme="dark"] tr.zA[data-pg-verdict="recovered"] > td:first-child {
+  box-shadow: inset 4px 0 0 #34d399 !important;
+}

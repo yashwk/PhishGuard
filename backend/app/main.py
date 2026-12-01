@@ -15,7 +15,11 @@ from app.parsers.eml_parser import parse_eml_bytes
 from app.parsers.sms_parser import parse_text_message
 from app.schemas import (
     Channel,
+    DemoGmailSendRequest,
+    DemoGmailSendResponse,
     FeedbackRequest,
+    GmailMoveInboxRequest,
+    GmailMoveInboxResponse,
     GmailScanRequest,
     HistoryItem,
     HistoryLookupRequest,
@@ -26,9 +30,50 @@ from app.schemas import (
     ScanResponse,
     ScanTextRequest,
 )
-from app.services.gmail_oauth import GmailNotConnectedError, GmailOAuthService
+from app.services.gmail_oauth import (
+    GmailModifyPermissionError,
+    GmailNotConnectedError,
+    GmailOAuthService,
+    GmailSendPermissionError,
+)
 from app.services.rate_limiter import RateLimitExceededError
 from app.services.scanner import ScannerService
+
+DEMO_GMAIL_PRESETS: dict[str, dict[str, str]] = {
+    "phishing": {
+        "subject": "Urgent: Action required to keep your Microsoft 365 access",
+        "sender_display": "IT Security Desk",
+        "body_text": (
+            "Dear John Doe, your corporate password expires in 2 hours. "
+            "Confirm your credentials and MFA code at https://bit.ly/3m365verify "
+            "to avoid mailbox suspension."
+        ),
+    },
+    "bec": {
+        "subject": "Re: Confidential Vendor Wire - Today",
+        "sender_display": "Alex Mercer (CEO)",
+        "body_text": (
+            "Are you at your desk? I am tied up in board meetings. "
+            "Please wire $24,500 to our new legal counsel account today and reply once initiated—do not call."
+        ),
+    },
+    "spam": {
+        "subject": "Claim your $500 VIP Partner Reward Voucher before midnight",
+        "sender_display": "Rewards Desk",
+        "body_text": (
+            "Congratulations! Your email was selected for an exclusive $500 partner gift card. "
+            "Tap https://promo-claim-center.info/redeem within 30 minutes to claim your prize or forfeit eligibility."
+        ),
+    },
+    "benign": {
+        "subject": "Sprint 14 Release Notes & Retrospective",
+        "sender_display": "Priya Nair",
+        "body_text": (
+            "Hi team, thanks for wrapping up the API latency benchmarks today. "
+            "Retrospective is on Thursday at 10 AM in Room 3B. No action needed beforehand."
+        ),
+    },
+}
 
 ALLOWED_MULTIMODAL_MIME = {
     "image/png",
@@ -113,7 +158,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         return HTMLResponse(
             f"<html><body style='font-family:sans-serif;padding:24px;'>"
             f"<h3>PhishGuard connected to {email}</h3>"
-            f"<p>Gmail REST API scanning is now active. You may close this tab.</p>"
+            f"<p>Gmail REST API scanning and demo email sending are now active. You may close this tab.</p>"
             f"</body></html>"
         )
 
@@ -121,6 +166,44 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     async def google_auth_disconnect() -> dict[str, object]:
         await gmail_oauth.disconnect()
         return {"connected": False}
+
+    @app.post("/api/demo/send-gmail", response_model=DemoGmailSendResponse)
+    async def send_demo_gmail(req: DemoGmailSendRequest) -> DemoGmailSendResponse:
+        preset_data = DEMO_GMAIL_PRESETS.get(req.preset) if req.preset else None
+        if req.preset and preset_data is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown demo preset '{req.preset}'. Allowed: {', '.join(sorted(DEMO_GMAIL_PRESETS))}",
+            )
+
+        subject = (req.subject or (preset_data["subject"] if preset_data else "")).strip()
+        body_text = (req.body_text or (preset_data["body_text"] if preset_data else "")).strip()
+        sender_display = req.sender_display or (
+            preset_data["sender_display"] if preset_data else None
+        )
+        if not subject or not body_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Subject and body_text (or a valid preset) are required.",
+            )
+
+        try:
+            result = await gmail_oauth.send_email(
+                subject=subject,
+                body_text=body_text,
+                to_email=req.to_email,
+                sender_display=sender_display,
+            )
+        except GmailNotConnectedError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except GmailSendPermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Gmail API error: {exc}") from exc
+
+        return DemoGmailSendResponse(**result)
 
     @app.post("/api/scan", response_model=ScanResponse)
     async def scan_text(req: ScanTextRequest) -> ScanResponse:
@@ -141,6 +224,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             req.mode,
             req.mask_pii,
             thread_key=req.thread_key,
+            spam_triage=req.spam_triage,
         )
 
     @app.post("/api/scan/gmail", response_model=ScanResponse)
@@ -167,7 +251,26 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             req.mode,
             req.mask_pii,
             thread_key=tkey,
+            spam_triage=req.spam_triage,
         )
+
+    @app.post("/api/gmail/move-to-inbox", response_model=GmailMoveInboxResponse)
+    async def move_gmail_to_inbox(req: GmailMoveInboxRequest) -> GmailMoveInboxResponse:
+        try:
+            result = await gmail_oauth.move_to_inbox(
+                thread_id=req.thread_id,
+                message_id=req.message_id,
+            )
+        except GmailNotConnectedError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except GmailModifyPermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Gmail API error: {exc}") from exc
+
+        return GmailMoveInboxResponse(**result)
 
     @app.post("/api/scan/eml", response_model=ScanResponse)
     async def scan_eml(
@@ -262,6 +365,7 @@ async def _run_scan(
     mode: QuestionMode,
     mask_pii: bool | None,
     thread_key: str | None = None,
+    spam_triage: bool = False,
 ) -> ScanResponse:
     try:
         return await scanner.scan(
@@ -270,6 +374,7 @@ async def _run_scan(
             mode=mode,
             mask_pii=mask_pii,
             thread_key=thread_key,
+            spam_triage=spam_triage,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

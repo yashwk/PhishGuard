@@ -105,6 +105,9 @@ function toCachedVerdict(res: ScanResponse): CachedVerdict {
     latency_ms: res.latency_ms,
     mode: res.mode,
     created_at: res.created_at || new Date().toISOString(),
+    spam_triage: res.spam_triage ?? null,
+    moved_to_inbox: res.moved_to_inbox,
+    move_error: res.move_error,
   };
 }
 
@@ -128,7 +131,14 @@ async function parseErrorDetail(res: Response): Promise<string> {
 
 async function tryScanViaGmailApi(
   baseUrl: string,
-  params: { messageId?: string; threadId?: string; threadKey?: string; mode: string; maskPii: boolean },
+  params: {
+    messageId?: string;
+    threadId?: string;
+    threadKey?: string;
+    mode: string;
+    maskPii: boolean;
+    spamTriage: boolean;
+  },
 ): Promise<ScanResponse | null> {
   if (!params.messageId && !params.threadId) return null;
   const res = await fetch(`${baseUrl}/api/scan/gmail`, {
@@ -140,6 +150,7 @@ async function tryScanViaGmailApi(
       thread_key: params.threadKey,
       mode: params.mode,
       mask_pii: params.maskPii,
+      spam_triage: params.spamTriage,
     }),
   });
   if (res.status === 401 || res.status === 503) {
@@ -149,6 +160,49 @@ async function tryScanViaGmailApi(
     throw new Error(await parseErrorDetail(res));
   }
   return (await res.json()) as ScanResponse;
+}
+
+async function tryMoveToInbox(
+  baseUrl: string,
+  params: { threadId?: string; messageId?: string },
+): Promise<{ moved: boolean; status?: number; error?: string }> {
+  if (!params.threadId && !params.messageId) {
+    return { moved: false, error: "Missing Gmail thread or message ID." };
+  }
+  const res = await fetch(`${baseUrl}/api/gmail/move-to-inbox`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      thread_id: params.threadId,
+      message_id: params.messageId,
+    }),
+  });
+  if (!res.ok) {
+    return { moved: false, status: res.status, error: await parseErrorDetail(res) };
+  }
+  return { moved: true };
+}
+
+async function maybeAutoMoveSpam(
+  baseUrl: string,
+  settings: ExtensionSettings,
+  inSpamFolder: boolean,
+  result: ScanResponse,
+  ids: { threadId?: string; messageId?: string },
+): Promise<ScanResponse> {
+  if (
+    !inSpamFolder ||
+    !settings.autoMoveSpam ||
+    !result.spam_triage?.recommend_inbox_recovery ||
+    (!ids.threadId && !ids.messageId)
+  ) {
+    return result;
+  }
+  const movedRes = await tryMoveToInbox(baseUrl, ids);
+  if (movedRes.moved) {
+    return { ...result, moved_to_inbox: true, move_error: undefined };
+  }
+  return { ...result, moved_to_inbox: false, move_error: movedRes.error };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -234,10 +288,57 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === "MOVE_TO_INBOX") {
+    const threadId = message.threadId ? String(message.threadId) : undefined;
+    const messageId = message.messageId ? String(message.messageId) : undefined;
+    const threadKey = message.threadKey ? String(message.threadKey) : threadId;
+    (async () => {
+      try {
+        const settings = await getSettings();
+        const baseUrl = settings.backendUrl.replace(/\/+$/, "");
+        const res = await tryMoveToInbox(baseUrl, { threadId, messageId });
+        if (!res.moved) {
+          sendResponse({ ok: false, status: res.status, error: res.error || "Move failed" });
+          return;
+        }
+        if (threadKey) {
+          const store = await readVerdictStore();
+          if (store[threadKey]) {
+            store[threadKey] = {
+              ...store[threadKey],
+              moved_to_inbox: true,
+              move_error: undefined,
+            };
+            await writeVerdictStore(store);
+          }
+        }
+        const fullStore = await readFullScanStore();
+        let fullUpdated = false;
+        for (const [k, item] of Object.entries(fullStore)) {
+          if (threadKey && k.startsWith(`${threadKey}:`)) {
+            fullStore[k] = { ...item, moved_to_inbox: true, move_error: undefined };
+            fullUpdated = true;
+          }
+        }
+        if (fullUpdated) {
+          await chrome.storage.local.set({ [FULL_SCAN_STORAGE_KEY]: fullStore });
+        }
+        sendResponse({ ok: true, moved: true });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to move thread to Inbox",
+        });
+      }
+    })();
+    return true;
+  }
+
   if (message?.type === "SCAN_INBOX_ROW") {
     const row = message.payload as InboxRowPayload;
     const isHover = Boolean(message.isHover);
     const force = Boolean(message.force);
+    const inSpamFolder = Boolean(message.inSpamFolder);
 
     (async () => {
       if (isHover && inflightHoverCount >= MAX_INFLIGHT_HOVER) {
@@ -257,8 +358,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const settings = await getSettings();
         if (!force) {
           const store = await readVerdictStore();
-          if (store[row.threadKey]) {
-            sendResponse({ ok: true, cachedVerdict: store[row.threadKey], cached: true });
+          const hit = store[row.threadKey];
+          if (hit && (!inSpamFolder || hit.spam_triage)) {
+            sendResponse({ ok: true, cachedVerdict: hit, cached: true });
             return;
           }
         }
@@ -273,6 +375,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             threadKey: row.threadKey,
             mode: settings.mode,
             maskPii: settings.maskPii,
+            spamTriage: inSpamFolder,
           });
           if (result) usedFullMime = true;
         } catch {
@@ -298,6 +401,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               provider: settings.provider,
               mode: settings.mode,
               mask_pii: settings.maskPii,
+              spam_triage: inSpamFolder,
             }),
           });
           if (!res.ok) throw new Error(await parseErrorDetail(res));
@@ -305,6 +409,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
 
         recordUsage(estTokens, result.input_tokens);
+        result = await maybeAutoMoveSpam(baseUrl, settings, inSpamFolder, result, {
+          threadId: row.threadKey,
+        });
         await saveVerdictForThread(row.threadKey, result);
         if (usedFullMime) {
           const fullKey = `${row.threadKey}:${settings.provider}:${settings.mode}:${settings.maskPii}`;
@@ -328,6 +435,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "SCAN_EMAIL") {
     const payload = message.payload as ExtractedEmailPayload;
     const force = Boolean(message.force);
+    const inSpamFolder = Boolean(message.inSpamFolder);
 
     (async () => {
       try {
@@ -339,7 +447,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (!force) {
           const fullStore = await readFullScanStore();
           const hit = fullStore[fullKey] || fullStore[sigKey];
-          if (hit) {
+          if (hit && (!inSpamFolder || hit.spam_triage)) {
             await saveVerdictForThread(payload.threadKey, hit);
             sendResponse({ ok: true, result: hit, cached: true });
             return;
@@ -363,6 +471,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             threadKey: payload.threadKey,
             mode: settings.mode,
             maskPii: settings.maskPii,
+            spamTriage: inSpamFolder,
           });
         } catch {
           result = null;
@@ -385,6 +494,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               provider: settings.provider,
               mode: settings.mode,
               mask_pii: settings.maskPii,
+              spam_triage: inSpamFolder,
             }),
           });
           if (!res.ok) throw new Error(await parseErrorDetail(res));
@@ -392,6 +502,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
 
         recordUsage(estTokens, result.input_tokens);
+        result = await maybeAutoMoveSpam(baseUrl, settings, inSpamFolder, result, {
+          threadId: payload.threadKey,
+          messageId: payload.messageId,
+        });
         await saveVerdictForThread(payload.threadKey, result);
         await saveFullScan(fullKey, result);
         if (sigKey !== fullKey) {

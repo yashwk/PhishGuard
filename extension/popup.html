@@ -136,6 +136,30 @@
         white-space: nowrap;
       }
 
+      .demo-box {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+      }
+
+      .demo-box .field {
+        margin-top: 0;
+        margin-bottom: 6px;
+      }
+
+      .demo-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .demo-row select {
+        flex: 1;
+        min-width: 0;
+      }
+
       .actions {
         display: flex;
         gap: 8px;
@@ -218,6 +242,10 @@
         <input id="mask-pii" type="checkbox" />
         <span>Format-preserving PII masking</span>
       </label>
+      <label class="check">
+        <input id="auto-move-spam" type="checkbox" />
+        <span>Auto-move false-positive Spam to Inbox</span>
+      </label>
     </div>
 
     <div class="gmail-box">
@@ -226,6 +254,19 @@
         <span id="gmail-status-text">Checking...</span>
       </div>
       <button id="gmail-auth-btn" class="secondary" type="button" hidden>Connect</button>
+    </div>
+
+    <div id="demo-box" class="demo-box" hidden>
+      <label class="field" for="demo-preset">Send Demo Email to Inbox</label>
+      <div class="demo-row">
+        <select id="demo-preset">
+          <option value="phishing">Credential Phishing</option>
+          <option value="bec">BEC Wire Fraud</option>
+          <option value="spam">Promotional Spam</option>
+          <option value="benign">Benign Email</option>
+        </select>
+        <button id="send-demo-btn" class="secondary" type="button">Send</button>
+      </div>
     </div>
 
     <div class="actions">

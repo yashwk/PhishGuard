@@ -1,6 +1,7 @@
 import type {
   BenchmarkRun,
   Channel,
+  DemoGmailSendResponse,
   HealthResponse,
   HistoryItem,
   ProviderName,
@@ -97,4 +98,18 @@ export function submitFeedback(
 
 export function fetchBenchmarks(): Promise<BenchmarkRun[]> {
   return requestJson<BenchmarkRun[]>("/api/benchmarks");
+}
+
+export function sendDemoGmail(payload: {
+  preset?: string;
+  to_email?: string;
+  subject?: string;
+  sender_display?: string;
+  body_text?: string;
+}): Promise<DemoGmailSendResponse> {
+  return requestJson<DemoGmailSendResponse>("/api/demo/send-gmail", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }

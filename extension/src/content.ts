@@ -15,6 +15,7 @@ const BANNER_ATTR = "data-pg-banner";
 const PROCESSED_ATTR = "data-pg-sig";
 const ROW_BADGE_ATTR = "data-pg-row-badge";
 const ROW_WIRED_ATTR = "data-pg-row-wired";
+const ROW_VERDICT_ATTR = "data-pg-verdict";
 const LINK_FLAG_CLASS = "pg-link-flagged";
 const LINK_TAG_CLASS = "pg-link-tag";
 
@@ -44,6 +45,10 @@ let currentSettings: ExtensionSettings | null = null;
 const knownVerdicts = new Map<string, CachedVerdict>();
 const inflightRows = new Set<string>();
 const lookedUpKeys = new Set<string>();
+
+function isSpamView(): boolean {
+  return /^#spam(?:\/|$|\?)/i.test(window.location.hash || "");
+}
 
 function hashString(input: string): string {
   let hash = 2166136261;
@@ -622,6 +627,93 @@ function renderResultBanner(
     details.appendChild(urlLine);
   }
 
+  if (result.spam_triage) {
+    const triage = result.spam_triage;
+    const isGenuine =
+      triage.category === "genuine_otp_or_security" ||
+      triage.category === "genuine_transactional";
+    const triageBox = document.createElement("div");
+    triageBox.className = `pg-triage ${isGenuine || result.moved_to_inbox ? "is-recovery" : ""}`;
+
+    const triageInfo = document.createElement("div");
+    const triageLabel = document.createElement("span");
+    const triageTone =
+      triage.category === "malicious_threat"
+        ? "malicious"
+        : isGenuine
+          ? "safe"
+          : "suspicious";
+    triageLabel.className = `pg-triage-label tone-${triageTone}`;
+    const confPct = Math.round(triage.confidence * 100);
+    triageLabel.textContent = `Spam Triage: ${triage.reason || formatCategory(triage.category)} (${confPct}%)`;
+    triageInfo.appendChild(triageLabel);
+
+    if (result.move_error) {
+      const errDiv = document.createElement("div");
+      errDiv.className = "pg-triage-err";
+      errDiv.textContent = result.move_error;
+      triageInfo.appendChild(errDiv);
+    }
+
+    triageBox.appendChild(triageInfo);
+
+    if (result.moved_to_inbox) {
+      const movedTag = document.createElement("span");
+      movedTag.className = "pg-mono";
+      movedTag.textContent = "Moved to Inbox";
+      triageBox.appendChild(movedTag);
+    } else if (
+      (triage.recommend_inbox_recovery || (result.verdict === "Safe" && isGenuine)) &&
+      (payload.threadKey || payload.messageId)
+    ) {
+      const moveBtn = document.createElement("button");
+      moveBtn.type = "button";
+      moveBtn.className = "pg-btn";
+      moveBtn.textContent = "Move to Inbox";
+      moveBtn.addEventListener("click", () => {
+        moveBtn.disabled = true;
+        moveBtn.textContent = "Moving...";
+        safeSendMessage<{ ok: boolean; error?: string }>(
+          {
+            type: "MOVE_TO_INBOX",
+            threadId: payload.threadKey,
+            messageId: payload.messageId,
+            threadKey: payload.threadKey,
+          },
+          (resp) => {
+            if (!resp?.ok) {
+              moveBtn.disabled = false;
+              moveBtn.textContent = "Move to Inbox";
+              const existingErr = triageInfo.querySelector(".pg-triage-err");
+              if (existingErr) {
+                existingErr.textContent = resp?.error || "Move failed";
+              } else {
+                const errDiv = document.createElement("div");
+                errDiv.className = "pg-triage-err";
+                errDiv.textContent = resp?.error || "Move failed";
+                triageInfo.appendChild(errDiv);
+              }
+              return;
+            }
+            moveBtn.remove();
+            const movedTag = document.createElement("span");
+            movedTag.className = "pg-mono";
+            movedTag.textContent = "Moved to Inbox";
+            triageBox.appendChild(movedTag);
+            triageBox.classList.add("is-recovery");
+            if (payload.threadKey && knownVerdicts.has(payload.threadKey)) {
+              const prev = knownVerdicts.get(payload.threadKey)!;
+              knownVerdicts.set(payload.threadKey, { ...prev, moved_to_inbox: true });
+            }
+          },
+        );
+      });
+      triageBox.appendChild(moveBtn);
+    }
+
+    details.appendChild(triageBox);
+  }
+
   const foot = document.createElement("div");
   foot.className = "pg-foot";
 
@@ -695,7 +787,7 @@ async function triggerScan(
   renderLoadingBanner(root);
 
   safeSendMessage<{ ok: boolean; result?: ScanResponse; error?: string }>(
-    { type: "SCAN_EMAIL", payload, force },
+    { type: "SCAN_EMAIL", payload, force, inSpamFolder: isSpamView() },
     (response) => {
       if (!messageNode.isConnected) return;
       const currentAttr = messageNode.getAttribute(PROCESSED_ATTR) || "";
@@ -721,6 +813,9 @@ async function triggerScan(
           latency_ms: response.result.latency_ms,
           mode: response.result.mode,
           created_at: response.result.created_at,
+          spam_triage: response.result.spam_triage ?? null,
+          moved_to_inbox: response.result.moved_to_inbox,
+          move_error: response.result.move_error,
         });
       }
       renderResultBanner(root, response.result, messageNode, payload);
@@ -787,6 +882,7 @@ function getOrCreateRowBadge(row: Element): { host: HTMLElement; pill: HTMLButto
 }
 
 function renderRowBadgeState(
+  row: Element,
   pill: HTMLButtonElement,
   threadKey: string,
   isOld: boolean,
@@ -794,6 +890,7 @@ function renderRowBadgeState(
 ) {
   const cached = knownVerdicts.get(threadKey);
   if (inflightRows.has(threadKey)) {
+    row.removeAttribute(ROW_VERDICT_ATTR);
     pill.className = "pg-pill is-loading";
     pill.textContent = "Scanning...";
     pill.title = "Evaluating via PhishGuard";
@@ -801,23 +898,43 @@ function renderRowBadgeState(
   }
 
   if (cached) {
+    if (cached.moved_to_inbox) {
+      row.setAttribute(ROW_VERDICT_ATTR, "recovered");
+      pill.className = "pg-pill tone-recovered";
+      pill.textContent = "Moved to Inbox";
+      pill.title = `${cached.spam_triage?.reason || "False positive"} — moved out of Spam to Inbox`;
+      return;
+    }
+
     const tone =
       cached.verdict === "Malicious"
         ? "malicious"
         : cached.verdict === "Suspicious"
           ? "suspicious"
           : "safe";
+    row.setAttribute(ROW_VERDICT_ATTR, tone);
     pill.className = `pg-pill tone-${tone}`;
-    pill.textContent =
-      cached.verdict === "Safe"
-        ? "Safe"
-        : `${cached.verdict} ${cached.risk_score.toFixed(1)}`;
+    if (cached.verdict === "Safe" && cached.spam_triage?.recommend_inbox_recovery) {
+      pill.textContent =
+        cached.spam_triage.category === "genuine_otp_or_security"
+          ? "Genuine OTP · Safe"
+          : "False Positive · Safe";
+    } else {
+      pill.textContent =
+        cached.verdict === "Safe"
+          ? "Safe"
+          : cached.verdict === "Malicious"
+            ? `MALICIOUS · ${cached.risk_score.toFixed(1)}`
+            : `Suspicious · ${cached.risk_score.toFixed(1)}`;
+    }
+    const triageNote = cached.spam_triage?.reason ? ` · ${cached.spam_triage.reason}` : "";
     pill.title = `${cached.verdict} · ${formatCategory(cached.threat_category)} · Risk ${cached.risk_score.toFixed(
       2,
-    )}/4.0 (click to re-scan)`;
+    )}/4.0${triageNote} (click to re-scan)`;
     return;
   }
 
+  row.removeAttribute(ROW_VERDICT_ATTR);
   pill.className = "pg-pill is-idle";
   if (errorText) {
     pill.textContent = "Retry";
@@ -840,7 +957,7 @@ function triggerRowScan(
 ) {
   if (inflightRows.has(rowData.threadKey)) return;
   inflightRows.add(rowData.threadKey);
-  renderRowBadgeState(pill, rowData.threadKey, isOld);
+  renderRowBadgeState(row, pill, rowData.threadKey, isOld);
 
   safeSendMessage<{
     ok: boolean;
@@ -848,17 +965,17 @@ function triggerRowScan(
     error?: string;
     skipped?: boolean;
     rateLimited?: boolean;
-  }>({ type: "SCAN_INBOX_ROW", payload: rowData, isHover, force }, (resp) => {
+  }>({ type: "SCAN_INBOX_ROW", payload: rowData, isHover, force, inSpamFolder: isSpamView() }, (resp) => {
     inflightRows.delete(rowData.threadKey);
     if (!row.isConnected) return;
 
     if (resp?.ok && resp.cachedVerdict) {
       knownVerdicts.set(rowData.threadKey, resp.cachedVerdict);
-      renderRowBadgeState(pill, rowData.threadKey, isOld);
+      renderRowBadgeState(row, pill, rowData.threadKey, isOld);
     } else if (resp?.skipped) {
-      renderRowBadgeState(pill, rowData.threadKey, isOld);
+      renderRowBadgeState(row, pill, rowData.threadKey, isOld);
     } else {
-      renderRowBadgeState(pill, rowData.threadKey, isOld, resp?.error || "Scan failed");
+      renderRowBadgeState(row, pill, rowData.threadKey, isOld, resp?.error || "Scan failed");
     }
   });
 }
@@ -882,7 +999,7 @@ function scanInboxRows() {
     if (!badge) continue;
     const isOld = isRowOlderThanDays(row, MAX_HOVER_AGE_DAYS);
 
-    renderRowBadgeState(badge.pill, data.threadKey, isOld);
+    renderRowBadgeState(row, badge.pill, data.threadKey, isOld);
     rowEntries.push({ row, data, badge, isOld });
 
     if (!knownVerdicts.has(data.threadKey) && !lookedUpKeys.has(data.threadKey)) {
@@ -943,7 +1060,7 @@ function scanInboxRows() {
         }
         for (const entry of rowEntries) {
           if (resp.verdicts[entry.data.threadKey] && entry.row.isConnected) {
-            renderRowBadgeState(entry.badge.pill, entry.data.threadKey, entry.isOld);
+            renderRowBadgeState(entry.row, entry.badge.pill, entry.data.threadKey, entry.isOld);
           }
         }
       },
@@ -977,11 +1094,12 @@ function runPass() {
         scanInboxRows();
 
         const messageNodes = getCanonicalMessageNodes();
+        const inSpam = isSpamView();
         messageNodes.forEach((node) => {
           const payload = extractMessagePayload(node);
           if (!payload) return;
 
-          const stateKey = `${payload.signature}:${currentSettings?.mode}:${currentSettings?.maskPii}`;
+          const stateKey = `${payload.signature}:${currentSettings?.mode}:${currentSettings?.maskPii}:${inSpam ? "spam" : "inbox"}`;
           const prevKey = node.getAttribute(PROCESSED_ATTR);
           if (prevKey === stateKey) return;
           node.setAttribute(PROCESSED_ATTR, stateKey);
