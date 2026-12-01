@@ -341,3 +341,8 @@ def test_spam_triage_and_move_to_inbox_endpoint(tmp_path):
         assert moved.status_code == 200
         assert moved.json()["moved"] is True
         assert moved.json()["label_ids"] == ["INBOX"]
+
+        declined = client.get("/api/auth/google/callback?error=<script>alert(1)</script>")
+        assert declined.status_code == 400
+        assert "<script>" not in declined.text
+        assert "&lt;script&gt;" in declined.text

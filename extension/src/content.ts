@@ -679,6 +679,7 @@ function renderResultBanner(
             threadId: payload.threadKey,
             messageId: payload.messageId,
             threadKey: payload.threadKey,
+            scanId: result.scan_id,
           },
           (resp) => {
             if (!resp?.ok) {

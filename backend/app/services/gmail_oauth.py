@@ -22,12 +22,29 @@ class GmailNotConnectedError(RuntimeError):
     """Raised when Gmail REST API is requested without an active OAuth session."""
 
 
-class GmailSendPermissionError(RuntimeError):
+class GmailPermissionError(RuntimeError):
+    """Raised when Gmail OAuth token lacks a required permission scope."""
+
+
+class GmailSendPermissionError(GmailPermissionError):
     """Raised when Gmail OAuth token does not include the gmail.send scope."""
 
 
-class GmailModifyPermissionError(RuntimeError):
+class GmailModifyPermissionError(GmailPermissionError):
     """Raised when Gmail OAuth token does not include the gmail.modify scope."""
+
+
+def _raise_for_gmail_error(
+    res: httpx.Response,
+    *,
+    permission_error: GmailPermissionError | None = None,
+) -> None:
+    """Translate Gmail REST API 401/403 status codes into typed domain exceptions."""
+    if res.status_code == 401:
+        raise GmailNotConnectedError("Gmail OAuth unauthorized.")
+    if res.status_code == 403 and permission_error is not None:
+        raise permission_error
+    res.raise_for_status()
 
 
 def _normalize_gmail_id(raw_id: str | None, prefix: str) -> str | None:
@@ -188,9 +205,7 @@ class GmailOAuthService:
                     params={"format": "minimal"},
                     headers=headers,
                 )
-                if t_res.status_code == 401:
-                    raise GmailNotConnectedError("Gmail OAuth unauthorized.")
-                t_res.raise_for_status()
+                _raise_for_gmail_error(t_res)
                 messages = t_res.json().get("messages") or []
                 if not messages:
                     raise ValueError("Gmail thread contains no messages.")
@@ -211,9 +226,7 @@ class GmailOAuthService:
                 params={"format": "raw"},
                 headers=headers,
             )
-            if m_res.status_code == 401:
-                raise GmailNotConnectedError("Gmail OAuth unauthorized.")
-            m_res.raise_for_status()
+            _raise_for_gmail_error(m_res)
             payload = m_res.json()
 
         raw_b64 = payload.get("raw")
@@ -244,9 +257,7 @@ class GmailOAuthService:
         async with httpx.AsyncClient(timeout=20.0) as client:
             if not connected_email:
                 profile_res = await client.get(f"{GMAIL_API_BASE}/profile", headers=headers)
-                if profile_res.status_code == 401:
-                    raise GmailNotConnectedError("Gmail OAuth unauthorized.")
-                profile_res.raise_for_status()
+                _raise_for_gmail_error(profile_res)
                 connected_email = profile_res.json().get("emailAddress") or ""
 
             target_email = (to_email or connected_email).strip()
@@ -270,13 +281,12 @@ class GmailOAuthService:
                 json={"raw": raw_b64},
                 headers=headers,
             )
-            if res.status_code == 401:
-                raise GmailNotConnectedError("Gmail OAuth unauthorized.")
-            if res.status_code == 403:
-                raise GmailSendPermissionError(
+            _raise_for_gmail_error(
+                res,
+                permission_error=GmailSendPermissionError(
                     "Gmail OAuth lacks send permission (gmail.send). Reconnect Gmail to grant send access."
-                )
-            res.raise_for_status()
+                ),
+            )
             data = res.json()
 
         return {
@@ -311,13 +321,12 @@ class GmailOAuthService:
 
         async with httpx.AsyncClient(timeout=20.0) as client:
             res = await client.post(endpoint, json=body, headers=headers)
-            if res.status_code == 401:
-                raise GmailNotConnectedError("Gmail OAuth unauthorized.")
-            if res.status_code == 403:
-                raise GmailModifyPermissionError(
+            _raise_for_gmail_error(
+                res,
+                permission_error=GmailModifyPermissionError(
                     "Gmail OAuth lacks modify permission (gmail.modify). Reconnect Gmail to move messages out of Spam."
-                )
-            res.raise_for_status()
+                ),
+            )
             data = res.json()
 
         labels: list[str] = []

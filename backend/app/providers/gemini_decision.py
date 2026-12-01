@@ -176,7 +176,8 @@ class GeminiDecisionProvider:
                 triage_cat = SpamTriageCategory.MARKETING_SPAM
             raw_triage_probs = getattr(triage_ans, "probabilities", {}) or {}
             triage_probs = {str(k): float(v) for k, v in raw_triage_probs.items()}
-            triage_conf = float(triage_probs.get(triage_cat.value, 0.0))
+            fallback_conf = getattr(triage_ans, "confidence", 0.0)
+            triage_conf = float(triage_probs.get(triage_cat.value, fallback_conf or 0.0))
             triage_result = SpamTriageResult(
                 category=triage_cat,
                 confidence=round(triage_conf, 4),

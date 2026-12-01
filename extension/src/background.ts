@@ -292,6 +292,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const threadId = message.threadId ? String(message.threadId) : undefined;
     const messageId = message.messageId ? String(message.messageId) : undefined;
     const threadKey = message.threadKey ? String(message.threadKey) : threadId;
+    const scanId = message.scanId ? String(message.scanId) : undefined;
     (async () => {
       try {
         const settings = await getSettings();
@@ -315,7 +316,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const fullStore = await readFullScanStore();
         let fullUpdated = false;
         for (const [k, item] of Object.entries(fullStore)) {
-          if (threadKey && k.startsWith(`${threadKey}:`)) {
+          if ((threadKey && k.startsWith(`${threadKey}:`)) || (scanId && item.scan_id === scanId)) {
             fullStore[k] = { ...item, moved_to_inbox: true, move_error: undefined };
             fullUpdated = true;
           }

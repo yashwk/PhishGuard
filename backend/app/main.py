@@ -1,8 +1,10 @@
 """FastAPI application entrypoint for PhishGuard."""
 
 import base64
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
-from typing import Annotated
+import html
+from typing import Annotated, TypeVar
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,10 +33,9 @@ from app.schemas import (
     ScanTextRequest,
 )
 from app.services.gmail_oauth import (
-    GmailModifyPermissionError,
     GmailNotConnectedError,
     GmailOAuthService,
-    GmailSendPermissionError,
+    GmailPermissionError,
 )
 from app.services.rate_limiter import RateLimitExceededError
 from app.services.scanner import ScannerService
@@ -147,18 +148,19 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     @app.get("/api/auth/google/callback")
     async def google_auth_callback(code: str | None = None, error: str | None = None) -> HTMLResponse:
         if error:
+            safe_error = html.escape(error)
             return HTMLResponse(
-                f"<html><body><h3>Google OAuth declined: {error}</h3></body></html>",
+                f"<html><body><h3>Google OAuth declined: {safe_error}</h3></body></html>",
                 status_code=400,
             )
         if not code:
             raise HTTPException(status_code=400, detail="Missing OAuth authorization code.")
         info = await gmail_oauth.exchange_code(code)
-        email = info.get("email") or "your Gmail account"
+        safe_email = html.escape(str(info.get("email") or "your Gmail account"))
         return HTMLResponse(
             f"<html><body style='font-family:sans-serif;padding:24px;'>"
-            f"<h3>PhishGuard connected to {email}</h3>"
-            f"<p>Gmail REST API scanning and demo email sending are now active. You may close this tab.</p>"
+            f"<h3>PhishGuard connected to {safe_email}</h3>"
+            f"<p>Gmail REST API scanning, demo email sending, and Spam recovery are now active. You may close this tab.</p>"
             f"</body></html>"
         )
 
@@ -187,22 +189,14 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 detail="Subject and body_text (or a valid preset) are required.",
             )
 
-        try:
-            result = await gmail_oauth.send_email(
+        result = await _call_gmail(
+            gmail_oauth.send_email(
                 subject=subject,
                 body_text=body_text,
                 to_email=req.to_email,
                 sender_display=sender_display,
             )
-        except GmailNotConnectedError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except GmailSendPermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Gmail API error: {exc}") from exc
-
+        )
         return DemoGmailSendResponse(**result)
 
     @app.post("/api/scan", response_model=ScanResponse)
@@ -229,18 +223,13 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.post("/api/scan/gmail", response_model=ScanResponse)
     async def scan_gmail_message(req: GmailScanRequest) -> ScanResponse:
-        try:
-            raw_bytes, resolved_msg_id = await gmail_oauth.fetch_raw_eml(
+        raw_bytes, resolved_msg_id = await _call_gmail(
+            gmail_oauth.fetch_raw_eml(
                 message_id=req.message_id,
                 thread_id=req.thread_id,
                 max_age_days=req.max_age_days,
             )
-        except GmailNotConnectedError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Gmail API error: {exc}") from exc
+        )
 
         envelope = parse_eml_bytes(raw_bytes)
         tkey = req.thread_key or req.thread_id or resolved_msg_id
@@ -256,20 +245,12 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.post("/api/gmail/move-to-inbox", response_model=GmailMoveInboxResponse)
     async def move_gmail_to_inbox(req: GmailMoveInboxRequest) -> GmailMoveInboxResponse:
-        try:
-            result = await gmail_oauth.move_to_inbox(
+        result = await _call_gmail(
+            gmail_oauth.move_to_inbox(
                 thread_id=req.thread_id,
                 message_id=req.message_id,
             )
-        except GmailNotConnectedError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
-        except GmailModifyPermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Gmail API error: {exc}") from exc
-
+        )
         return GmailMoveInboxResponse(**result)
 
     @app.post("/api/scan/eml", response_model=ScanResponse)
@@ -356,6 +337,23 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         return run
 
     return app
+
+
+_T = TypeVar("_T")
+
+
+async def _call_gmail(coro: Awaitable[_T]) -> _T:
+    """Execute a Gmail OAuth service call and map domain/HTTP errors uniformly."""
+    try:
+        return await coro
+    except GmailNotConnectedError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except GmailPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Gmail API error: {exc}") from exc
 
 
 async def _run_scan(
