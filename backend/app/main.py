@@ -223,7 +223,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.post("/api/scan/gmail", response_model=ScanResponse)
     async def scan_gmail_message(req: GmailScanRequest) -> ScanResponse:
-        raw_bytes, resolved_msg_id = await _call_gmail(
+        fetched = await _call_gmail(
             gmail_oauth.fetch_raw_eml(
                 message_id=req.message_id,
                 thread_id=req.thread_id,
@@ -231,8 +231,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             )
         )
 
-        envelope = parse_eml_bytes(raw_bytes)
-        tkey = req.thread_key or req.thread_id or resolved_msg_id
+        envelope = parse_eml_bytes(fetched.raw_bytes)
+        tkey = req.thread_key or req.thread_id or fetched.thread_id or fetched.message_id
+        is_spam = req.spam_triage or ("SPAM" in fetched.label_ids)
         return await _run_scan(
             scanner,
             envelope,
@@ -240,7 +241,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             req.mode,
             req.mask_pii,
             thread_key=tkey,
-            spam_triage=req.spam_triage,
+            spam_triage=is_spam,
         )
 
     @app.post("/api/gmail/move-to-inbox", response_model=GmailMoveInboxResponse)
@@ -251,6 +252,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 message_id=req.message_id,
             )
         )
+        tkey = str(result.get("thread_id") or req.thread_id or "").strip()
+        if tkey:
+            await db.mark_moved_to_inbox(tkey)
         return GmailMoveInboxResponse(**result)
 
     @app.post("/api/scan/eml", response_model=ScanResponse)

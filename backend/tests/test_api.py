@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.services.gmail_oauth import (
+    FetchedGmailMessage,
     GMAIL_MODIFY_SCOPE,
     GMAIL_SEND_SCOPE,
     GmailModifyPermissionError,
@@ -346,3 +347,79 @@ def test_spam_triage_and_move_to_inbox_endpoint(tmp_path):
         assert declined.status_code == 400
         assert "<script>" not in declined.text
         assert "&lt;script&gt;" in declined.text
+
+
+def test_gmail_label_based_spam_detection_and_db_persistence(tmp_path):
+    settings = Settings(
+        gemini_api_key="dummy",
+        google_client_id="cid",
+        google_client_secret="csec",
+        phishguard_db_path=str(tmp_path / "spam_persist.db"),
+    )
+    app = create_app(settings_override=settings)
+    app.state.scanner.providers = {
+        ProviderName.GEMINI_DECISION: FakeProvider(
+            ProviderName.GEMINI_DECISION,
+            True,
+            0.04,
+            ThreatCategory.BENIGN,
+            0.35,
+            triage=SpamTriageResult(
+                category=SpamTriageCategory.GENUINE_OTP_OR_SECURITY,
+                confidence=0.95,
+                probabilities={"genuine_otp_or_security": 0.95},
+            ),
+        ),
+    }
+
+    async def fake_fetch_raw_eml(**_kwargs):
+        raw = (
+            b"From: Auth <no-reply@example.com>\r\n"
+            b"Subject: Your 6-digit OTP code is 123456\r\n"
+            b"\r\n"
+            b"Use 123456 to finish signing in.\r\n"
+        )
+        return FetchedGmailMessage(
+            raw_bytes=raw,
+            message_id="msg-spam-1",
+            thread_id="thread-spam-1",
+            label_ids=["SPAM", "UNREAD"],
+        )
+
+    async def fake_move_ok(**kwargs):
+        return {
+            "moved": True,
+            "thread_id": kwargs.get("thread_id") or "thread-spam-1",
+            "message_id": "",
+            "label_ids": ["INBOX"],
+        }
+
+    app.state.gmail_oauth.fetch_raw_eml = fake_fetch_raw_eml
+    app.state.gmail_oauth.move_to_inbox = fake_move_ok
+
+    with TestClient(app) as client:
+        # spam_triage is omitted/False on request, but Gmail labelIds=["SPAM"] triggers triage automatically
+        scan = client.post("/api/scan/gmail", json={"thread_id": "thread-spam-1"})
+        assert scan.status_code == 200
+        scan_data = scan.json()
+        assert scan_data["in_spam"] is True
+        assert scan_data["moved_to_inbox"] is False
+        assert scan_data["spam_triage"]["category"] == "genuine_otp_or_security"
+        assert scan_data["spam_triage"]["recommend_inbox_recovery"] is True
+
+        moved = client.post("/api/gmail/move-to-inbox", json={"thread_id": "thread-spam-1"})
+        assert moved.status_code == 200
+
+        lookup = client.post("/api/history/lookup", json={"thread_keys": ["thread-spam-1"]})
+        assert lookup.status_code == 200
+        cached = lookup.json()["verdicts"]["thread-spam-1"]
+        assert cached["in_spam"] is True
+        assert cached["moved_to_inbox"] is True
+        assert cached["spam_triage"]["category"] == "genuine_otp_or_security"
+
+        hist = client.get("/api/history")
+        assert hist.status_code == 200
+        item = hist.json()[0]
+        assert item["in_spam"] is True
+        assert item["moved_to_inbox"] is True
+        assert item["spam_triage"]["recommend_inbox_recovery"] is True

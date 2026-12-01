@@ -814,6 +814,7 @@ async function triggerScan(
           latency_ms: response.result.latency_ms,
           mode: response.result.mode,
           created_at: response.result.created_at,
+          in_spam: response.result.in_spam,
           spam_triage: response.result.spam_triage ?? null,
           moved_to_inbox: response.result.moved_to_inbox,
           move_error: response.result.move_error,

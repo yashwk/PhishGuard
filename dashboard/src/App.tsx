@@ -540,7 +540,14 @@ export function App() {
                     return (
                       <tr key={item.scan_id}>
                         <td className={`mono ${tone}`}>{item.verdict}</td>
-                        <td>{formatEnumLabel(item.threat_category)}</td>
+                        <td>
+                          {formatEnumLabel(item.threat_category)}
+                          {item.moved_to_inbox ? (
+                            <span className="pg-muted mono"> · Moved to Inbox</span>
+                          ) : item.in_spam ? (
+                            <span className="pg-muted mono"> · Spam</span>
+                          ) : null}
+                        </td>
                         <td className="pg-muted">{formatEnumLabel(item.channel)}</td>
                         <td className="num mono">{item.risk_score.toFixed(2)}</td>
                         <td className="num mono">{item.latency_ms.toFixed(0)}</td>

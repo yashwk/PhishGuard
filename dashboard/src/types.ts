@@ -3,6 +3,18 @@ export type ProviderName = "gemini_decision";
 export type QuestionMode = "rubric" | "direct";
 export type Verdict = "Safe" | "Suspicious" | "Malicious";
 
+export interface SpamTriageResult {
+  category:
+    | "genuine_otp_or_security"
+    | "genuine_transactional"
+    | "marketing_spam"
+    | "malicious_threat";
+  confidence: number;
+  probabilities: Record<string, number>;
+  recommend_inbox_recovery: boolean;
+  reason: string;
+}
+
 export interface SignalResult {
   key: string;
   label: string;
@@ -62,6 +74,9 @@ export interface ScanResponse {
   urls_detected: ExtractedURL[];
   auth_signals: AuthSignals;
   masked_preview: string;
+  in_spam?: boolean;
+  spam_triage?: SpamTriageResult | null;
+  moved_to_inbox?: boolean;
 }
 
 export interface HistoryItem {
@@ -81,6 +96,9 @@ export interface HistoryItem {
   masked_preview: string;
   user_feedback: string | null;
   signals: SignalResult[];
+  in_spam?: boolean;
+  spam_triage?: SpamTriageResult | null;
+  moved_to_inbox?: boolean;
 }
 
 export interface ModelBenchmarkMetrics {

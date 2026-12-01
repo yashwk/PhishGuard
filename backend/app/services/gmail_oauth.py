@@ -1,6 +1,7 @@
 """Google OAuth 2.0 and Gmail REST API client for raw RFC 2822 retrieval and demo send."""
 
 import base64
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -45,6 +46,16 @@ def _raise_for_gmail_error(
     if res.status_code == 403 and permission_error is not None:
         raise permission_error
     res.raise_for_status()
+
+
+@dataclass(frozen=True)
+class FetchedGmailMessage:
+    """Raw RFC 2822 message bytes plus Gmail metadata returned by messages.get."""
+
+    raw_bytes: bytes
+    message_id: str
+    thread_id: str
+    label_ids: list[str]
 
 
 def _normalize_gmail_id(raw_id: str | None, prefix: str) -> str | None:
@@ -189,15 +200,15 @@ class GmailOAuthService:
         message_id: str | None = None,
         thread_id: str | None = None,
         max_age_days: int | None = None,
-    ) -> tuple[bytes, str]:
-        """Fetch raw RFC 2822 bytes and resolved Gmail message_id for a message or thread."""
+    ) -> FetchedGmailMessage:
+        """Fetch raw RFC 2822 bytes and Gmail labels/IDs for a message or thread."""
         access_token = await self._get_valid_access_token()
         headers = {"Authorization": f"Bearer {access_token}"}
+        clean_tid = _normalize_gmail_id(thread_id, "thread-f") if thread_id else None
 
         async with httpx.AsyncClient(timeout=20.0) as client:
             resolved_msg_id = _normalize_gmail_id(message_id, "msg-f")
             if not resolved_msg_id and thread_id:
-                clean_tid = _normalize_gmail_id(thread_id, "thread-f")
                 if not clean_tid:
                     raise ValueError("Valid Gmail message_id or thread_id is required.")
                 t_res = await client.get(
@@ -233,7 +244,14 @@ class GmailOAuthService:
         if not raw_b64:
             raise ValueError("Gmail message returned empty raw payload.")
         padded = raw_b64 + "=" * (-len(raw_b64) % 4)
-        return base64.urlsafe_b64decode(padded.encode("ascii")), resolved_msg_id
+        label_ids = [str(lbl) for lbl in (payload.get("labelIds") or [])]
+        resolved_tid = str(payload.get("threadId") or clean_tid or "")
+        return FetchedGmailMessage(
+            raw_bytes=base64.urlsafe_b64decode(padded.encode("ascii")),
+            message_id=resolved_msg_id,
+            thread_id=resolved_tid,
+            label_ids=label_ids,
+        )
 
     async def send_email(
         self,

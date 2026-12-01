@@ -310,7 +310,9 @@ class ScanResponse(BaseModel):
     urls_detected: list[ExtractedURL]
     auth_signals: AuthSignals
     masked_preview: str
+    in_spam: bool = False
     spam_triage: SpamTriageResult | None = None
+    moved_to_inbox: bool = False
 
 
 class FeedbackRequest(BaseModel):
@@ -338,3 +340,6 @@ class HistoryItem(BaseModel):
     masked_preview: str
     user_feedback: str | None = None
     signals: list[SignalResult] = Field(default_factory=list)
+    in_spam: bool = False
+    spam_triage: SpamTriageResult | None = None
+    moved_to_inbox: bool = False

@@ -5,7 +5,15 @@ from pathlib import Path
 from typing import Any
 import aiosqlite
 
-from app.schemas import HistoryItem, ProviderName, QuestionMode, SignalResult, ThreatCategory, Verdict
+from app.schemas import (
+    HistoryItem,
+    ProviderName,
+    QuestionMode,
+    SignalResult,
+    SpamTriageResult,
+    ThreatCategory,
+    Verdict,
+)
 
 
 SCHEMA_SQL = """
@@ -29,7 +37,10 @@ CREATE TABLE IF NOT EXISTS scans (
     redaction_summary_json TEXT NOT NULL,
     masked_preview TEXT NOT NULL,
     user_feedback TEXT,
-    thread_key TEXT
+    thread_key TEXT,
+    in_spam INTEGER NOT NULL DEFAULT 0,
+    spam_triage_json TEXT,
+    moved_to_inbox INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS oauth_tokens (
@@ -88,12 +99,21 @@ class PhishGuardDB:
             cols = {row[1] for row in await cursor.fetchall()}
             if "thread_key" not in cols:
                 await db.execute("ALTER TABLE scans ADD COLUMN thread_key TEXT")
+            if "in_spam" not in cols:
+                await db.execute("ALTER TABLE scans ADD COLUMN in_spam INTEGER NOT NULL DEFAULT 0")
+            if "spam_triage_json" not in cols:
+                await db.execute("ALTER TABLE scans ADD COLUMN spam_triage_json TEXT")
+            if "moved_to_inbox" not in cols:
+                await db.execute(
+                    "ALTER TABLE scans ADD COLUMN moved_to_inbox INTEGER NOT NULL DEFAULT 0"
+                )
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_scans_thread_key ON scans(thread_key, created_at DESC)"
             )
             await db.commit()
 
     async def insert_scan(self, record: dict[str, Any]) -> None:
+        triage_data = record.get("spam_triage")
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
                 """
@@ -102,8 +122,8 @@ class PhishGuardDB:
                     threat_category, is_malicious_prob, risk_score, confidence,
                     latency_ms, input_tokens, output_tokens, estimated_cost_usd,
                     signals_json, redaction_summary_json, masked_preview, user_feedback,
-                    thread_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                    thread_key, in_spam, spam_triage_json, moved_to_inbox
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 """,
                 (
                     record["scan_id"],
@@ -125,6 +145,9 @@ class PhishGuardDB:
                     json.dumps(record["redaction_summary"]),
                     record["masked_preview"],
                     record.get("thread_key"),
+                    1 if record.get("in_spam") else 0,
+                    json.dumps(triage_data) if triage_data else None,
+                    1 if record.get("moved_to_inbox") else 0,
                 ),
             )
             await db.commit()
@@ -139,7 +162,8 @@ class PhishGuardDB:
             cursor = await db.execute(
                 f"""
                 SELECT id, thread_key, verdict, threat_category, is_malicious_prob,
-                       risk_score, confidence, latency_ms, mode, created_at
+                       risk_score, confidence, latency_ms, mode, created_at,
+                       in_spam, spam_triage_json, moved_to_inbox
                 FROM scans
                 WHERE thread_key IN ({placeholders})
                 ORDER BY created_at DESC
@@ -152,6 +176,7 @@ class PhishGuardDB:
         for row in rows:
             tk = row["thread_key"]
             if tk and tk not in out:
+                triage_raw = row["spam_triage_json"]
                 out[tk] = {
                     "scan_id": row["id"],
                     "verdict": row["verdict"],
@@ -162,8 +187,23 @@ class PhishGuardDB:
                     "latency_ms": row["latency_ms"],
                     "mode": row["mode"],
                     "created_at": row["created_at"],
+                    "in_spam": bool(row["in_spam"]),
+                    "spam_triage": json.loads(triage_raw) if triage_raw else None,
+                    "moved_to_inbox": bool(row["moved_to_inbox"]),
                 }
         return out
+
+    async def mark_moved_to_inbox(self, thread_key: str) -> bool:
+        cleaned = thread_key.strip()
+        if not cleaned:
+            return False
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "UPDATE scans SET moved_to_inbox = 1 WHERE thread_key = ?",
+                (cleaned,),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
 
     async def save_oauth_token(
         self,
@@ -212,7 +252,8 @@ class PhishGuardDB:
                 SELECT id, created_at, channel, provider, model, mode, verdict,
                        threat_category, risk_score, confidence, latency_ms,
                        input_tokens, estimated_cost_usd, masked_preview,
-                       user_feedback, signals_json
+                       user_feedback, signals_json, in_spam, spam_triage_json,
+                       moved_to_inbox
                 FROM scans
                 ORDER BY created_at DESC
                 LIMIT ?
@@ -224,6 +265,7 @@ class PhishGuardDB:
         items: list[HistoryItem] = []
         for row in rows:
             signals_raw = json.loads(row["signals_json"] or "[]")
+            triage_raw = row["spam_triage_json"]
             items.append(
                 HistoryItem(
                     scan_id=row["id"],
@@ -242,6 +284,9 @@ class PhishGuardDB:
                     masked_preview=row["masked_preview"],
                     user_feedback=row["user_feedback"],
                     signals=[SignalResult(**s) for s in signals_raw],
+                    in_spam=bool(row["in_spam"]),
+                    spam_triage=SpamTriageResult(**json.loads(triage_raw)) if triage_raw else None,
+                    moved_to_inbox=bool(row["moved_to_inbox"]),
                 )
             )
         return items

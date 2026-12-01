@@ -78,6 +78,7 @@ export interface CachedVerdict {
   latency_ms: number;
   mode: string;
   created_at: string;
+  in_spam?: boolean;
   spam_triage?: SpamTriageResult | null;
   moved_to_inbox?: boolean;
   move_error?: string;
@@ -126,6 +127,7 @@ export interface ScanResponse {
     ids_masked: number;
     names_masked: number;
   };
+  in_spam?: boolean;
   spam_triage?: SpamTriageResult | null;
   moved_to_inbox?: boolean;
   move_error?: string;

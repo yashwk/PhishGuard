@@ -105,6 +105,7 @@ function toCachedVerdict(res: ScanResponse): CachedVerdict {
     latency_ms: res.latency_ms,
     mode: res.mode,
     created_at: res.created_at || new Date().toISOString(),
+    in_spam: res.in_spam,
     spam_triage: res.spam_triage ?? null,
     moved_to_inbox: res.moved_to_inbox,
     move_error: res.move_error,
@@ -190,8 +191,9 @@ async function maybeAutoMoveSpam(
   result: ScanResponse,
   ids: { threadId?: string; messageId?: string },
 ): Promise<ScanResponse> {
+  const isSpam = inSpamFolder || Boolean(result.in_spam);
   if (
-    !inSpamFolder ||
+    !isSpam ||
     !settings.autoMoveSpam ||
     !result.spam_triage?.recommend_inbox_recovery ||
     (!ids.threadId && !ids.messageId)

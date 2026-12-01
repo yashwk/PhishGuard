@@ -159,7 +159,9 @@ class ScannerService:
             urls_detected=sanitized.urls,
             auth_signals=sanitized.auth_signals,
             masked_preview=masked_preview,
+            in_spam=spam_triage,
             spam_triage=triage_out,
+            moved_to_inbox=False,
         )
 
         await self.db.insert_scan(
@@ -183,6 +185,9 @@ class ScannerService:
                 "redaction_summary": sanitized.redaction_summary.model_dump(),
                 "masked_preview": masked_preview,
                 "thread_key": thread_key,
+                "in_spam": spam_triage,
+                "spam_triage": triage_out.model_dump() if triage_out else None,
+                "moved_to_inbox": False,
             }
         )
         return response

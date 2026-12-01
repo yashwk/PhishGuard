@@ -106,12 +106,22 @@ export function ScanResultCard({ result }: Props) {
         </div>
       )}
 
-      {(hasAuth || result.urls_detected.length > 0) && (
+      {(hasAuth || result.urls_detected.length > 0 || result.spam_triage) && (
         <div className="pg-block">
           <div className="pg-block-label">
             <span>Extracted Technical Context</span>
           </div>
           <div className="pg-kv-list mono">
+            {result.spam_triage && (
+              <div className="pg-kv-row">
+                <span className="pg-muted">Spam Triage</span>
+                <span className={result.spam_triage.recommend_inbox_recovery ? "tone-safe-text" : ""}>
+                  {result.spam_triage.reason || formatLabel(result.spam_triage.category)} (
+                  {Math.round(result.spam_triage.confidence * 100)}%)
+                  {result.moved_to_inbox ? " · Moved to Inbox" : ""}
+                </span>
+              </div>
+            )}
             {hasAuth && (
               <div className="pg-kv-row">
                 <span className="pg-muted">Auth</span>
