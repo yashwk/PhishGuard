@@ -525,7 +525,7 @@ function renderResultBanner(
   root.className = `pg-root tone-${tone}`;
   root.replaceChildren();
 
-  let expanded = result.verdict !== "Safe";
+  let expanded = true;
   let selectedFeedback: FeedbackValue | null = null;
 
   const topRow = document.createElement("div");
